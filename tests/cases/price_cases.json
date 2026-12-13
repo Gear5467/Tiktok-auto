@@ -1,0 +1,38 @@
+{
+  "_comment": "Shared by Python (tests/test_price.py) and the AutoJs6 JS port (Task 4). Add cases here, never only in one language.",
+  "parse_price": [
+    {"text": "฿9", "expected": 9.0},
+    {"text": "฿ 9", "expected": 9.0},
+    {"text": "฿9.-", "expected": 9.0},
+    {"text": "฿1,290", "expected": 1290.0},
+    {"text": "฿35,900.00", "expected": 35900.0},
+    {"text": "1,290.50 บาท", "expected": 1290.5},
+    {"text": "THB 99.00", "expected": 99.0},
+    {"text": "รวม ฿19", "expected": 19.0},
+    {"text": "ยอดชำระทั้งหมด ฿10.00", "expected": 10.0},
+    {"text": "฿๙๙", "expected": 99.0},
+    {"text": "฿1, 290", "expected": 1290.0},
+    {"text": "฿ 1 . 50", "expected": 1.5},
+    {"text": "฿9 x2 ... ฿9", "expected": null},
+    {"text": "฿9  ฿9", "expected": 9.0},
+    {"text": "0", "expected": 0.0},
+    {"text": null, "expected": null},
+    {"text": "", "expected": null},
+    {"text": "฿", "expected": null},
+    {"text": "ซื้อเลย", "expected": null},
+    {"text": "Buy now", "expected": null},
+    {"text": "฿--", "expected": null},
+    {"text": "12,34", "expected": null},
+    {"text": "฿9 ฿35,900", "expected": null}
+  ],
+  "parse_prices": [
+    {"text": "฿9 ฿35,900", "expected": [9.0, 35900.0]}
+  ],
+  "has_currency": [
+    {"text": "฿9", "expected": true},
+    {"text": "9 บาท", "expected": true},
+    {"text": "THB 9", "expected": true},
+    {"text": "9", "expected": false},
+    {"text": null, "expected": false}
+  ]
+}

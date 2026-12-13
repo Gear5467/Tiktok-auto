@@ -1,48 +1,32 @@
+"""Cases live in tests/cases/safety_cases.json (shared with the JS port)."""
 import pytest
 
 from shared.config import Config
 from shared.safety import check_order, keyword_match
+from tests.cases import load
 
-SAFE = dict(price=9.0, title="iPad Gen 10 ราคาพิเศษ", orders_done=0)
-
-
-def armed():
-    return Config(keywords=("iPad", "ไอแพด"), max_price=100).with_arm(True)
+C = load("safety_cases.json")
 
 
-def test_armed_and_safe_passes():
-    d = check_order(armed(), **SAFE)
-    assert d.ok and d.reason == "armed_and_safe"
+def _cfg(armed: bool) -> Config:
+    c = C["config"]
+    return Config(keywords=tuple(c["keywords"]), max_price=c["max_price"], max_orders=c["max_orders"]).with_arm(armed)
 
 
-def test_dry_run_is_default_and_never_ok():
-    d = check_order(Config(), **SAFE)
-    assert not d.ok and d.reason == "dry_run"
+@pytest.mark.parametrize("case", C["check_order"], ids=lambda c: c["name"])
+def test_check_order(case):
+    args = {**C["base"], **case["override"]}
+    if args["price"] == "NaN":
+        args["price"] = float("nan")
+    d = check_order(_cfg(case["armed"]), **args)
+    assert d.ok is case["ok"]
+    assert d.reason.startswith(case["reason"])
 
 
-@pytest.mark.parametrize("override,reason", [
-    ({"price": None}, "price_unreadable"),
-    ({"price": 100.01}, "price_over_ceiling"),
-    ({"price": 35900.0}, "price_over_ceiling"),
-    ({"price": -1.0}, "price_invalid"),
-    ({"price": float("nan")}, "price_invalid"),
-    ({"title": "AirPods Pro"}, "keyword_mismatch"),
-    ({"title": None}, "keyword_mismatch"),
-    ({"orders_done": 1}, "max_orders_reached"),
-    ({"killed": True}, "kill_switch"),
-])
-def test_each_rule_blocks_even_when_armed(override, reason):
-    d = check_order(armed(), **{**SAFE, **override})
-    assert not d.ok
-    assert d.reason.startswith(reason)
+@pytest.mark.parametrize("case", C["keyword_match"], ids=lambda c: c["title"])
+def test_keyword_match(case):
+    assert keyword_match(case["title"], case["keywords"]) == case["expected"]
 
 
-def test_price_equal_to_ceiling_is_allowed():
-    assert check_order(armed(), **{**SAFE, "price": 100.0}).ok
-
-
-def test_keyword_match_case_and_thai():
-    assert keyword_match("ipad air", ["iPad"]) == "iPad"
-    assert keyword_match("ไอแพด 9 บาท", ["iPad", "ไอแพด"]) == "ไอแพด"
-    assert keyword_match("ＩＰＡＤ", ["iPad"]) == "iPad"  # full-width
-    assert keyword_match("Galaxy Tab", ["iPad"]) is None
+def test_default_config_is_dry_run():
+    assert check_order(Config(), **C["base"]).reason == "dry_run"

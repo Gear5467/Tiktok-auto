@@ -20,19 +20,32 @@
 - ค่าที่ไม่แน่ใจ (ราคา None, OCR confidence ต่ำ, หลายราคาในข้อความเดียว) = ยกเลิก ห้ามเดา
 - ห้ามแก้ test ด้านความปลอดภัยให้ผ่านโดยลดเงื่อนไข ถ้าต้องเปลี่ยนให้ถามผู้ใช้ก่อน
 - ห้ามใช้ `dump_hierarchy()` ใน hot loop ของวิธี B
+- Recon (`recon/`) เป็น read-only: ห้ามมีการ click/tap/swipe/press/shell input ใด ๆ (มี test ตรวจ) และห้ามกดสั่งซื้อทุกกรณี
+- Selector ยอดชำระ: ใช้จาก `recon/selectors.json` → `checkout_total` เท่านั้น ถ้าเป็น `null` (NOT FOUND) บอทต้อง abort
+  ที่ checkout ด้วย `price_unreadable` ห้ามเดา selector เอง ห้ามอ่านราคาจาก node ราคาสินค้า (อาจเป็นราคาเต็มขีดฆ่า)
+- `recon/captures/` (screenshot มีที่อยู่/เบอร์) ถูก gitignore — ห้าม commit
+
+### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
+- port `shared/safety.py` (`checkPrice`/`checkOrder`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
+  `hasCurrency`) เป็น JS ใน `method_a_autojs/` ให้พฤติกรรมเหมือนกันทุกจุด (รวม NFKC, เลขไทย, กำกวม → null)
+- ใช้ test case ชุดเดียวกับ Python: `tests/cases/price_cases.json` และ `tests/cases/safety_cases.json`
+  (JS test อ่านไฟล์ JSON นี้โดยตรง รันด้วย Node บน Mac) ห้าม copy case ไปเขียนแยก
+- เพิ่ม/แก้ case ที่ไฟล์ JSON เท่านั้น เพื่อให้ Python และ JS ถูกทดสอบด้วยชุดเดียวกันเสมอ
+- รูปแบบ selector ใน `recon/selectors.json` (`resourceId`, `label_inline`, `label_row`) ต้อง implement ใน JS
+  ให้ตรงกับ `recon.analyze.resolve()`
 
 ## โครงสร้าง
 ```
 config.yaml       keywords, max_price, armed, max_orders, poll_interval_ms, step_timeout_ms
 shared/           config.py (loader), logger.py (JSONL), price.py (parser), safety.py (5 rules gate)
-recon/            Phase 0: capture UI dump + screenshot -> flow.md
+recon/            Phase 0: capture.py (read-only) -> captures/; analyze.py -> flow.md + selectors.json
 method_a_autojs/  AutoJs6 (JavaScript บนมือถือ)
 method_b_u2/      Python + uiautomator2
 method_c_cv/      Python + scrcpy + OpenCV (+ Tesseract OCR)
 templates/        รูปปุ่มสำหรับวิธี C
 logs/             <method>_<run_id>.jsonl (gitignored)
 bench/            compare.py สรุปผล 3 วิธี
-tests/            pytest
+tests/            pytest; tests/cases/*.json = test case ที่ใช้ร่วมกับ JS
 ```
 
 ## Log format

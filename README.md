@@ -51,6 +51,19 @@ scrcpy --max-fps 60  # ต้องเห็นจอมือถือบน Ma
 | `INJECT_EVENTS permission` | เปิดตัวเลือก USB debugging (Security settings) ของ vivo |
 | Accessibility/agent โดนปิดเอง | ตั้งค่าแบต → ปิด battery optimization ให้ AutoJs6 / ATX |
 
+## Phase 0: Recon (read-only)
+```bash
+source .venv/bin/activate
+python -m recon.capture            # กด Enter ทีละขั้น: 01_live, 02_card, 03_detail, 04_checkout
+python -m recon.analyze recon/captures/<โฟลเดอร์ที่ได้> --keyword "ชื่อสินค้าที่ร้าน pin"
+```
+- เดิน flow **ด้วยมือ** สคริปต์แค่เก็บ screenshot + XML + activity ไม่กดอะไรบนมือถือ
+- ที่หน้า checkout **ห้ามกดสั่งซื้อ** — เก็บเสร็จแล้วกดย้อนกลับเอง
+- ผลลัพธ์: `recon/flow.md` (อ่านเอง) และ `recon/selectors.json` (บอทใช้)
+- ครั้งแรก uiautomator2 จะติดตั้ง agent ลงมือถือ ถ้า vivo ถามให้กดอนุญาต
+- ถ้าไลฟ์เปลี่ยนเร็ว กด `r` เพื่อถ่ายซ้ำขั้นนั้นได้
+- `flow.md` มีที่อยู่จัดส่ง (เบอร์โทร mask แล้ว) — ตรวจก่อน commit
+
 ## shared/
 - `load_config(path, arm=False)` — validate config; armed เฉพาะเมื่อ CLI ส่ง `--arm`
 - `EventLogger(method)` — เขียน `logs/<method>_<run_id>.jsonl`

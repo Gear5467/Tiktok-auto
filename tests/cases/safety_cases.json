@@ -1,0 +1,26 @@
+{
+  "_comment": "Shared by Python (tests/test_safety.py) and the AutoJs6 JS port (Task 4). price \"NaN\" means float NaN. reason is a prefix match.",
+  "config": {"keywords": ["iPad", "ไอแพด"], "max_price": 100, "max_orders": 1},
+  "base": {"price": 9.0, "title": "iPad Gen 10 ราคาพิเศษ", "orders_done": 0, "killed": false},
+  "check_order": [
+    {"name": "armed and safe",          "armed": true,  "override": {},                      "ok": true,  "reason": "armed_and_safe"},
+    {"name": "dry run default",         "armed": false, "override": {},                      "ok": false, "reason": "dry_run"},
+    {"name": "price unreadable",        "armed": true,  "override": {"price": null},         "ok": false, "reason": "price_unreadable"},
+    {"name": "price just over",         "armed": true,  "override": {"price": 100.01},       "ok": false, "reason": "price_over_ceiling"},
+    {"name": "full price ipad",         "armed": true,  "override": {"price": 35900.0},      "ok": false, "reason": "price_over_ceiling"},
+    {"name": "negative price",          "armed": true,  "override": {"price": -1.0},         "ok": false, "reason": "price_invalid"},
+    {"name": "nan price",               "armed": true,  "override": {"price": "NaN"},        "ok": false, "reason": "price_invalid"},
+    {"name": "wrong product",           "armed": true,  "override": {"title": "AirPods Pro"},"ok": false, "reason": "keyword_mismatch"},
+    {"name": "no title",                "armed": true,  "override": {"title": null},         "ok": false, "reason": "keyword_mismatch"},
+    {"name": "already ordered",         "armed": true,  "override": {"orders_done": 1},      "ok": false, "reason": "max_orders_reached"},
+    {"name": "kill switch",             "armed": true,  "override": {"killed": true},        "ok": false, "reason": "kill_switch"},
+    {"name": "price equal to ceiling",  "armed": true,  "override": {"price": 100.0},        "ok": true,  "reason": "armed_and_safe"},
+    {"name": "dry run beats over price","armed": false, "override": {"price": 35900.0},      "ok": false, "reason": "price_over_ceiling"}
+  ],
+  "keyword_match": [
+    {"title": "ipad air",     "keywords": ["iPad"],          "expected": "iPad"},
+    {"title": "ไอแพด 9 บาท",  "keywords": ["iPad", "ไอแพด"], "expected": "ไอแพด"},
+    {"title": "ＩＰＡＤ",       "keywords": ["iPad"],          "expected": "iPad"},
+    {"title": "Galaxy Tab",   "keywords": ["iPad"],          "expected": null}
+  ]
+}
