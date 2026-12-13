@@ -1,0 +1,7 @@
+# ค่าที่ทุกวิธี (A/B/C) ใช้ร่วมกัน — ดูกฎความปลอดภัยใน CLAUDE.md
+keywords: ["iPad", "ไอแพด"]   # ชื่อสินค้าต้องมีอย่างน้อย 1 คำ (ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+max_price: 100                # บาท — ราคาบนหน้า checkout ต้อง <= ค่านี้
+armed: false                  # false = dry-run (หยุดที่ checkout). เปิดจริงด้วย --arm เท่านั้น
+max_orders: 1                 # ล็อกไว้ที่ 1 — loader จะ reject ค่าอื่น
+poll_interval_ms: 50
+step_timeout_ms: 3000

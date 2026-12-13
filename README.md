@@ -1,0 +1,59 @@
+# TikTok Live Sniper (experiment)
+
+ดูสเปกและกฎความปลอดภัยใน [CLAUDE.md](CLAUDE.md) — ค่าเริ่มต้นคือ **dry-run** เสมอ
+
+## ติดตั้งบน MacBook Air M1
+
+### 1. Homebrew (ถ้ายังไม่มี)
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+# M1 ติดตั้งที่ /opt/homebrew — เพิ่มเข้า PATH ตามที่ installer บอก:
+echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile && eval "$(/opt/homebrew/bin/brew shellenv)"
+```
+
+### 2. adb, scrcpy, Tesseract
+```bash
+brew install android-platform-tools   # adb (native arm64)
+brew install scrcpy                   # mirror จอ + ใช้กับวิธี C
+brew install tesseract tesseract-lang # OCR ราคา (วิธี C) — tesseract-lang มีภาษาไทย (tha)
+adb version && scrcpy --version && tesseract --list-langs | grep -E "tha|eng"
+```
+
+### 3. Python
+```bash
+brew install python@3.12
+cd Tiktok-auto
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m pytest -q
+```
+
+### 4. เปิด USB debugging บน vivo
+1. ตั้งค่า → เกี่ยวกับโทรศัพท์ (หรือ ข้อมูลซอฟต์แวร์) → แตะ **หมายเลขเวอร์ชัน (Build number)** 7 ครั้ง
+2. ตั้งค่า → การตั้งค่าเพิ่มเติม → **ตัวเลือกสำหรับนักพัฒนา** → เปิด **การแก้ไขจุดบกพร่อง USB**
+3. vivo/OriginOS/Funtouch มีตัวเลือกเพิ่ม เปิดด้วย (ไม่งั้นกด/inject input ไม่ได้):
+   - **USB debugging (Security settings)** / "อนุญาตให้จำลองการแตะ" ถ้ามี
+   - ปิด **"ตรวจสอบแอปผ่าน USB"** ถ้ามันบล็อกการติดตั้ง ATX agent ของ uiautomator2
+4. ต่อสาย USB **ที่ส่งข้อมูลได้** → บนมือถือกด "อนุญาต" + ติ๊ก "อนุญาตจากคอมนี้เสมอ"
+5. ตรวจ:
+```bash
+adb devices          # ต้องขึ้น <serial>  device  (ถ้าเป็น unauthorized ให้ดูหน้าจอมือถือ)
+scrcpy --max-fps 60  # ต้องเห็นจอมือถือบน Mac
+```
+
+### ปัญหาที่เจอบ่อย
+| อาการ | แก้ |
+| --- | --- |
+| `adb devices` ว่าง | เปลี่ยนสาย (สายชาร์จอย่างเดียวใช้ไม่ได้), เปลี่ยนโหมด USB เป็น "ถ่ายโอนไฟล์" |
+| `unauthorized` | `adb kill-server && adb start-server` แล้วกดอนุญาตบนมือถือใหม่ |
+| `INJECT_EVENTS permission` | เปิดตัวเลือก USB debugging (Security settings) ของ vivo |
+| Accessibility/agent โดนปิดเอง | ตั้งค่าแบต → ปิด battery optimization ให้ AutoJs6 / ATX |
+
+## shared/
+- `load_config(path, arm=False)` — validate config; armed เฉพาะเมื่อ CLI ส่ง `--arm`
+- `EventLogger(method)` — เขียน `logs/<method>_<run_id>.jsonl`
+- `parse_price(text)` — รองรับ ฿ / คอมมา / ทศนิยม / บาท / THB / เลขไทย; คืน `None` ถ้าอ่านไม่ได้หรือกำกวม
+- `check_order(cfg, price=, title=, orders_done=, killed=)` — gate กฎ 5 ข้อก่อนกดสั่งซื้อ
+
+## ⚠️ ความเสี่ยง
+บอทแบบนี้ผิด ToS ของ TikTok ได้ — ใช้บัญชีรอง, อย่ารันถี่, และถือเป็นการทดลอง
