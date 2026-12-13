@@ -64,6 +64,27 @@ def _elem(info: dict[str, Any]) -> Elem:
                 clickable=bool(info.get("clickable")))
 
 
+def _info_list(q: Any) -> list[dict[str, Any]]:
+    """All matches in one RPC (jsonrpc objInfoOfAllInstances).
+
+    uiautomator2 3.x: `UiObject.info_list` is a METHOD (`q.info_list()`); some older releases exposed
+    it as a property. Accept both, but only "not found" maps to [] — any other error (RPC, connection)
+    is raised so it is logged and the bot stops instead of silently reading "no card / no title".
+    """
+    attr = q.info_list
+    try:
+        infos = attr() if callable(attr) else attr
+    except Exception as e:  # noqa: BLE001
+        if type(e).__name__ == "UiObjectNotFoundError":
+            return []
+        raise
+    if infos is None:
+        return []
+    if not isinstance(infos, list):
+        raise TypeError(f"info_list returned {type(infos).__name__}, expected list")
+    return infos
+
+
 class U2Device:
     def __init__(self, d: Any):
         self.d = d
@@ -81,10 +102,7 @@ class U2Device:
             q = self.d(className=sel["value"])
         else:
             raise ValueError(f"unsupported selector {by!r}")
-        try:
-            infos = q.info_list
-        except Exception:  # noqa: BLE001 — uiautomator raises when nothing matches on some versions
-            return []
+        infos = _info_list(q)
         return filter_elems(sel, [_elem(i) for i in infos])
 
     def click(self, elem: Elem) -> None:

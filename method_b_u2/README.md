@@ -8,6 +8,14 @@
 → dry-run: หยุดที่นี่ (ไม่มีโค้ดกดปุ่มสั่งซื้อเลย — bot ไม่โหลด selector ของปุ่มนั้นด้วยซ้ำ)
 ```
 
+## Selfcheck (อ่านอย่างเดียว — รันก่อนบอททุกครั้งที่เปลี่ยนเครื่อง/เวอร์ชัน)
+```bash
+python -m method_b_u2.selfcheck                  # เปิดไลฟ์ไว้ก่อน
+python -m method_b_u2.selfcheck --kill-test 15   # + ทดสอบ volume down
+```
+เรียก find/activity/screen_size/screenshot จับเวลา ms แล้วพิมพ์ PASS/FAIL — click/tap/back ถูก SKIP (ไม่แตะจอ)
+screenshot เก็บใน `logs/` (gitignored) ใช้ `--no-screenshot` ถ้าไม่ต้องการ
+
 ## รัน
 ```bash
 source .venv/bin/activate

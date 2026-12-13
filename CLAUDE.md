@@ -66,6 +66,10 @@
   ที่ตรงกับชื่อสินค้าที่ใช้ทำ recon) ถ้าไม่มี bot ไม่ยอมเริ่ม
 - back กลับไลฟ์: ห้ามกด back เมื่ออยู่ที่ไลฟ์แล้ว (จะออกจากไลฟ์) — ตรวจ activity ก่อนกดทุกครั้ง
 - ถูกปฏิเสธแล้วห้ามกดการ์ดเดิมวนทันที: รอการ์ดหาย หรือครบ `retap_cooldown_ms`
+- uiautomator2 3.11.1: `UiObject.info_list` เป็น **method** (`q.info_list()`) ไม่ใช่ property (มี test ตรวจกับ lib จริง)
+  error อื่นที่ไม่ใช่ UiObjectNotFoundError ห้ามกลืนเป็น "ไม่เจอ" — ให้ raise แล้วบอทหยุด
+- `selfcheck.py` ต้อง read-only: เรียกได้แค่ find/activity/screen_size/screenshot ผ่าน `ReadOnlyDevice`
+  click/tap/back = SKIP (มี test ตรวจ)
 
 ### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
 - port `shared/safety.py` (`checkDetail`, `checkOrder`, `checkTapPoint`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
@@ -84,7 +88,7 @@ config.yaml       keywords, max_price, armed, max_orders, poll_interval_ms, step
 shared/           config.py (loader), logger.py (JSONL), price.py (parser), safety.py (5 rules gate)
 recon/            Phase 0: capture.py (read-only) -> captures/; analyze.py + known_selectors.json -> flow.md + selectors.json
 method_a_autojs/  AutoJs6 (JavaScript บนมือถือ)
-method_b_u2/      Python + uiautomator2: bot.py (CLI), flow.py (Sniper), device.py, selectors.py, killswitch.py
+method_b_u2/      Python + uiautomator2: bot.py (CLI), flow.py (Sniper), device.py, selectors.py, killswitch.py, selfcheck.py
 method_c_cv/      Python + scrcpy + OpenCV (+ Tesseract OCR)
 templates/        รูปปุ่มสำหรับวิธี C
 logs/             <method>_<run_id>.jsonl (gitignored)

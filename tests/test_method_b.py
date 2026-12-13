@@ -373,7 +373,7 @@ class MockU2:
     """Minimal stand-in for uiautomator2.Device to test the adapter's translation."""
 
     def __init__(self, infos):
-        self.infos, self.queries, self.clicks, self.pressed = infos, [], [], []
+        self.infos, self.queries, self.clicks, self.pressed, self.shots = infos, [], [], [], []
         self.settings = {}
 
     def __call__(self, **kw):
@@ -381,8 +381,7 @@ class MockU2:
         mock = self
 
         class Q:
-            @property
-            def info_list(self):
+            def info_list(self):          # a METHOD in uiautomator2 3.11.1 (not a property)
                 return mock.infos.get(tuple(kw.items())[0], [])
         return Q()
 
@@ -397,6 +396,11 @@ class MockU2:
 
     def window_size(self):
         return (1260, 2800)
+
+    def screenshot(self, path):
+        import pathlib
+        pathlib.Path(path).write_bytes(b"png")
+        self.shots.append(path)
 
 
 def _info(rid, b, text="", **kw):
@@ -455,3 +459,89 @@ def test_selectors_refuse_shop_name_as_title(selectors):
     with pytest.raises(SelectorError):
         parse_selectors({**selectors, "checkout_title": {"by": "keyword_in_container", "container": ID("ga3"),
                                                          "class": "android.widget.TextView"}})
+
+
+# ---------------------------------------------------------------- uiautomator2 3.11.1 API (real library)
+
+def test_installed_u2_info_list_is_a_method():
+    """Regression: the bot crashed on the vivo with "'method' object is not iterable"."""
+    import inspect
+    u2sel = pytest.importorskip("uiautomator2._selector")
+    attr = inspect.getattr_static(u2sel.UiObject, "info_list")
+    assert inspect.isfunction(attr)                        # called as q.info_list()
+
+
+def test_info_list_property_style_and_errors():
+    from method_b_u2.device import _info_list
+
+    class Prop:
+        info_list = [{"text": "a"}]
+
+    class Meth:
+        def info_list(self):
+            return [{"text": "b"}]
+
+    class UiObjectNotFoundError(Exception):
+        pass
+
+    class NotFound:
+        def info_list(self):
+            raise UiObjectNotFoundError()
+
+    class Broken:
+        def info_list(self):
+            raise ConnectionError("rpc down")
+
+    assert _info_list(Prop()) == [{"text": "a"}] and _info_list(Meth()) == [{"text": "b"}]
+    assert _info_list(NotFound()) == []
+    with pytest.raises(ConnectionError):       # a dead RPC must not look like "no card"
+        _info_list(Broken())
+
+
+# ---------------------------------------------------------------- selfcheck (read-only)
+
+def test_selfcheck_is_read_only(tmp_path, selectors):
+    from method_b_u2.selfcheck import run_checks
+    j8y = ID("j8y")
+    m = MockU2({("resourceId", j8y): [_info(j8y, (0, 2224, 1224, 2506))]})
+    res = run_checks(m, selectors, repeat=2, shot_dir=tmp_path)
+    assert m.clicks == [] and m.pressed == []                     # never touched the phone
+    by = {r.name: r for r in res}
+    assert {n for n, r in by.items() if r.status == "SKIP"} == {"click()", "tap()", "back()"}
+    assert not [r for r in res if r.status == "FAIL"], [r.line() for r in res if r.status == "FAIL"]
+    assert by["find card_presence (j8y, ตรวจเท่านั้น)"].info.startswith("1 match")
+    assert by["parse_selectors(selectors.json)"].status == "PASS"
+    assert len(by["activity()"].ms) == 2 and m.shots
+
+
+def test_selfcheck_reports_failures_and_continues(selectors):
+    from method_b_u2.selfcheck import run_checks
+
+    class Broken(MockU2):
+        def app_current(self):
+            raise RuntimeError("adb gone")
+    res = run_checks(Broken({}), selectors, repeat=1, shot_dir=None)
+    by = {r.name: r for r in res}
+    assert by["activity()"].status == "FAIL" and "adb gone" in by["activity()"].info
+    assert by["screen_size()"].status == "PASS"
+
+
+def test_selfcheck_readonly_wrapper_refuses_actions():
+    from method_b_u2.device import U2Device
+    from method_b_u2.selfcheck import ReadOnlyDevice, ReadOnlyViolation
+    m = MockU2({})
+    dev = ReadOnlyDevice(U2Device(m))
+    for name in ("click", "tap", "back"):
+        with pytest.raises(ReadOnlyViolation):
+            getattr(dev, name)
+    assert m.clicks == [] and m.pressed == []
+
+
+def test_selfcheck_source_has_no_input_calls():
+    import pathlib
+    import re
+    src = pathlib.Path(__file__).resolve().parent.parent.joinpath("method_b_u2", "selfcheck.py").read_text(encoding="utf-8")
+    code = re.sub(r'""".*?"""', "", src, flags=re.S)
+    for pat in (r"\.click\(", r"\.tap\(", r"\.back\(", r"\.press\(", r"swipe", r"input ", r"\.shell\(",
+                r"send_keys", r"long_click", r"dump_hierarchy"):
+        assert not re.search(pat, code), pat

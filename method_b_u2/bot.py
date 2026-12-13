@@ -72,6 +72,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = Sniper(cfg, sel, dev, log, kill, max_attempts=args.max_attempts).run()
+    except Exception as e:
+        log.log("error", where="run", error=f"{type(e).__name__}: {e}")
+        raise
     finally:
         kb.stop()
         ph.stop()
