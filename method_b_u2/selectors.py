@@ -63,6 +63,19 @@ def _check_sel(name: str, sel: Any) -> dict[str, Any]:
     return sel
 
 
+def _check_title(name: str, sel: Any, forbidden: set[str], container_ok: bool = False) -> dict[str, Any]:
+    """Title selectors: a resource-id (never a forbidden one such as the shop name), or — detail page
+    only — keyword_in_container (>=1 TextView with a keyword inside the container)."""
+    if container_ok and isinstance(sel, dict) and sel.get("by") == "keyword_in_container":
+        if not sel.get("container") or not sel.get("class"):
+            raise SelectorError(f"{name}: keyword_in_container needs container + class")
+        return sel
+    sel = _check_sel(name, sel)
+    if sel.get("value") in forbidden:
+        raise SelectorError(f"{name} ชี้ไปที่ rid ต้องห้าม {sel['value']} (เช่น ชื่อร้าน)")
+    return sel
+
+
 def parse_selectors(raw: dict[str, Any]) -> BotSelectors:
     missing: list[str] = []
 
@@ -94,6 +107,7 @@ def parse_selectors(raw: dict[str, Any]) -> BotSelectors:
         zone_y=tuple(cp["zone_y"]), no_tap_rects=tuple(tuple(r) for r in cp.get("no_tap_rects", [])))
 
     forbidden = tuple(raw.get("checkout_total_forbidden_rids", []))
+    forbidden_titles = set(raw.get("title_forbidden_rids", []))
     val = _check_sel("checkout_total.selectors[0]", ct["selectors"][0])
     if val.get("value") in forbidden:
         raise SelectorError(f"checkout_total ชี้ไปที่ rid ต้องห้าม {val['value']}")
@@ -109,10 +123,10 @@ def parse_selectors(raw: dict[str, Any]) -> BotSelectors:
     return BotSelectors(
         card=card,
         live_activity=raw["live_activity"],
-        detail_title=_check_sel("detail_title", raw["detail_title"]),
+        detail_title=_check_title("detail_title", raw["detail_title"], forbidden_titles, container_ok=True),
         detail_buy=tuple(_check_sel("detail_buy", s) for s in raw["detail_buy"]["selectors"]),
         checkout_activity=raw["checkout_activity"]["contains"],
-        checkout_title=_check_sel("checkout_title", raw["checkout_title"]),
+        checkout_title=_check_title("checkout_title", raw["checkout_title"], forbidden_titles),
         total=TotalSpec(value=val, label=label, forbidden_rids=forbidden),
         variant=variant,
     )

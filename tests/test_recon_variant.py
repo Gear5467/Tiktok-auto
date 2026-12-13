@@ -106,7 +106,9 @@ def test_end_to_end_detail_and_variant(tmp_path):
     (cap / "03_detail.xml").write_text(dump(*DETAIL), encoding="utf-8")
     (cap / "03_detail.json").write_text(json.dumps({"activity": "x.ProductDetailActivity"}), encoding="utf-8")
     (cap / "03b_variant.xml").write_text(dump(*DETAIL, sheet(*place([("Blue", True, False)]))), encoding="utf-8")
-    res = analyze(cap, ["iPad"], known=KNOWN)
+    # generic rid path (screen without ga3): drop the real-app container rule
+    known = {k: v for k, v in KNOWN.items() if k != "detail"}
+    res = analyze(cap, ["iPad"], known=known)
     sel = selectors_json(res)
     assert sel["detail_title"] == {"by": "resourceId", "value": ID("title")}
     assert sel["detail_activity"] == "x.ProductDetailActivity"

@@ -51,6 +51,11 @@
 - **ห้ามอ่านราคาจากหน้ารายละเอียด** (ผู้ใช้ตัดสิน 2026-12-13): ราคาลดแยกเป็น 3 node "฿" "318" ".36" ส่วนราคาเต็มขีดฆ่า
   "฿699.00" เป็น node เดียว อ่านแล้วได้ราคาผิด → กฎข้อ 2 (ราคา) บังคับที่ checkout ด้วย `id/total_price` เท่านั้น
 - `recon/captures/` (screenshot มีที่อยู่/เบอร์) ถูก gitignore — ห้าม commit
+- ชื่อสินค้า checkout = `id/taj` เท่านั้น — **ห้ามใช้ `id/wnz`** (ชื่อร้าน เช่น "KarlynOfficial" บังเอิญมีคำเดียวกับ keyword)
+  ถ้าไม่เจอ taj ห้าม fallback ไป wnz (`checkout_title.forbidden_rids`, export เป็น `title_forbidden_rids`)
+- ชื่อสินค้าหน้ารายละเอียดไม่มี resource-id: ใช้ selector `keyword_in_container` = TextView ที่มี text และจุดกลางอยู่ใน
+  container `id/ga3` (ต้องเจอ ga3 แค่ 1 node, ไม่นับ `exclude_rids` เช่น wnz) ผ่านถ้ามี ≥1 node ที่มี keyword
+  (ชื่อจริงขึ้นต้น "【Karlyn】" และถูกตัดท้ายด้วย "…") — ข้อความนอก ga3 (รีวิว/สินค้าแนะนำ) ไม่นับ
 
 ### วิธี B (`method_b_u2/`) — Task 3
 - **dry-run เท่านั้น**: `Sniper` ปฏิเสธ config ที่ armed, CLI `--arm` exit 2, และไม่โหลด selector ปุ่มสั่งซื้อเลย
@@ -69,7 +74,7 @@
   (JS test อ่านไฟล์ JSON นี้โดยตรง รันด้วย Node บน Mac) ห้าม copy case ไปเขียนแยก
 - เพิ่ม/แก้ case ที่ไฟล์ JSON เท่านั้น เพื่อให้ Python และ JS ถูกทดสอบด้วยชุดเดียวกันเสมอ
 - รูปแบบ selector ใน `recon/selectors.json` (`resourceId`, `resourceId_in_zone`, `text_startswith` + `not`,
-  `label_inline`, `label_row`)
+  `label_inline`, `label_row`, `keyword_in_container`)
   และการตรวจ `require_label` ต้อง implement ใน JS
   ให้ตรงกับ `recon.analyze.resolve()`
 

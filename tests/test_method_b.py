@@ -28,11 +28,18 @@ TOOLBAR = node(rid=ID("ttlive_toolbar_default"), b=(0, 2506, 1260, 2674),
                kids=node(rid=ID("is7"), click=True, b=(20, 2520, 400, 2660)))
 
 
-def detail_nodes(title):
-    return [node(text=title, rid=ID("title"), b=(40, 900, 1220, 1000)),
-            node(text="฿", b=(40, 800, 70, 860)), node(text="318", b=(70, 800, 160, 860)),
-            node(text="฿699.00", b=(240, 810, 420, 860)),
-            node(click=True, rid=ID("buy"), b=(640, 2650, 1240, 2780), kids=node(text="ซื้อเลย", b=(800, 2690, 1000, 2740)))]
+SHOP = "iPadOfficial"   # shop name that contains the keyword by coincidence (real case: KarlynOfficial)
+
+
+def detail_nodes(title, shop=SHOP):
+    """Real structure: title TextView without rid inside id/ga3 ([0,722][1260,2674]); shop name in id/wnz."""
+    sheet = (node(text="฿", b=(40, 2200, 70, 2260)) + node(text="318", b=(70, 2200, 160, 2260)) +
+             node(text=".36", b=(160, 2200, 220, 2260)) + node(text="฿699.00", b=(240, 2210, 420, 2260)) +
+             node(text=title, b=(48, 2312, 1125, 2377)) +
+             node(text=shop, rid=ID("wnz"), b=(48, 2400, 600, 2450)))
+    return [node(text="รีวิวจากผู้ซื้อ iPad", b=(40, 300, 900, 360)),          # outside ga3: ignored
+            node(rid=ID("ga3"), cls="android.widget.FrameLayout", b=(0, 722, 1260, 2674), kids=sheet),
+            node(click=True, rid=ID("buy"), b=(640, 2680, 1240, 2790), kids=node(text="ซื้อเลย", b=(800, 2700, 1000, 2760)))]
 
 
 def sheet_nodes(chips, selected=None):
@@ -50,7 +57,8 @@ def sheet_nodes(chips, selected=None):
 
 def checkout_nodes(total="฿9", title="Apple iPad 10.9 Wi-Fi", label="ยอดรวม (1 รายการ)"):
     return [node(text="สรุปคำสั่งซื้อ", b=(40, 120, 500, 180)),
-            node(text=title, rid=ID("co_title"), b=(200, 300, 900, 360)),
+            node(text=SHOP, rid=ID("wnz"), b=(40, 220, 600, 270)),
+            node(text=title, rid=ID("taj"), b=(200, 300, 900, 360)),
             node(text="ยอดรวมค่าสินค้า", rid=ID("desc"), b=(40, 1500, 500, 1550)), node(text="฿699", b=(800, 1500, 1040, 1550)),
             node(text=label, rid=ID("total_title"), b=(40, 2600, 500, 2660)),
             node(text=total, rid=ID("total_price"), b=(600, 2605, 880, 2655)),
@@ -66,8 +74,9 @@ def selectors(tmp_path_factory):
     files = {
         "02_card": ([BG, J8Y, CHAT, TOOLBAR], LIVE_ACT),
         "02b_no_card": ([BG, CHAT, TOOLBAR], LIVE_ACT),
-        "03_detail": (detail_nodes("Recon Product iPad Air"), DETAIL_ACT),
-        "03b_variant": (detail_nodes("Recon Product iPad Air") + sheet_nodes([("Blue", True), ("Silver", True)]), DETAIL_ACT),
+        "03_detail": (detail_nodes("� 【Karlyn】 Recon Product iPad Air…"), DETAIL_ACT),
+        "03b_variant": (detail_nodes("� 【Karlyn】 Recon Product iPad Air…") +
+                        sheet_nodes([("Blue", True), ("Silver", True)]), DETAIL_ACT),
         "04_checkout": (checkout_nodes(title="Recon Product iPad Air"), CO_ACT),
     }
     for name, (parts, act) in files.items():
@@ -190,7 +199,9 @@ def run(tmp_path, sel, phone, kill=None, **kw):
 def test_selectors_from_recon_are_complete(selectors):
     s = parse_selectors(selectors)
     assert s.card.detector["value"] == ID("j8y") and (s.card.tap_x, s.card.tap_y) == (180, 2360)
-    assert s.detail_title == {"by": "resourceId", "value": ID("title")}
+    assert s.detail_title["by"] == "keyword_in_container" and s.detail_title["container"] == ID("ga3")
+    assert ID("wnz") in s.detail_title["exclude_rids"]
+    assert s.checkout_title == {"by": "resourceId", "value": ID("taj")}
     assert s.total.value == {"by": "resourceId", "value": ID("total_price")}
     assert s.variant is not None and s.variant.groups[0]["value"] == ID("chip")
     assert "place_order" not in s.__dataclass_fields__           # bot never even loads it
@@ -409,3 +420,38 @@ def test_u2_adapter_translation():
     dev.back()
     assert m.clicks == [(612, 2365), (180, 2360)] and m.pressed == ["back"]
     assert dev.activity() == LIVE_ACT and dev.screen_size() == (1260, 2800)
+
+
+# ---------------------------------------------------------------- titles: ga3 container + taj vs shop name
+
+def test_detail_shop_name_with_keyword_does_not_pass(tmp_path, sel):
+    # product is not the target, but the shop name (wnz) and a review outside ga3 contain "iPad"
+    phone = FakePhone(title="AirPods Pro 2")
+    _, evs, names = run(tmp_path, sel, phone, max_attempts=1)
+    rej = next(e for e in evs if e["event"] == "detail_rejected")["detail"]
+    assert rej["reason"] == "keyword_mismatch" and "tap_buy" not in names
+    seen = next(e for e in evs if e["event"] == "detail_seen")["detail"]
+    assert SHOP not in seen["texts_in_container"]            # wnz excluded even inside ga3
+
+
+def test_detail_truncated_title_in_ga3_passes(tmp_path, sel):
+    phone = FakePhone(title="� 【Karlyn】 Apple iPad 10.9 Wi-Fi 64GB สีฟ้า ประกันศูนย์…", co_title="Apple iPad 10.9")
+    result, evs, _ = run(tmp_path, sel, phone)
+    assert result == "dry_run"
+    assert next(e for e in evs if e["event"] == "detail_seen")["detail"]["title"].startswith("� 【Karlyn】")
+
+
+def test_checkout_shop_name_with_keyword_does_not_pass(tmp_path, sel):
+    # checkout product title (taj) lacks the keyword; shop name (wnz) has it -> must be rejected
+    phone = FakePhone(co_title="AirPods Pro 2")
+    _, evs, _ = run(tmp_path, sel, phone, max_attempts=1)
+    ab = next(e for e in evs if e["event"] == "aborted" and e["detail"].get("step") == "checkout")["detail"]
+    assert ab["reason"] == "keyword_mismatch" and ab["title"] == "AirPods Pro 2"
+
+
+def test_selectors_refuse_shop_name_as_title(selectors):
+    with pytest.raises(SelectorError):
+        parse_selectors({**selectors, "checkout_title": {"by": "resourceId", "value": ID("wnz")}})
+    with pytest.raises(SelectorError):
+        parse_selectors({**selectors, "checkout_title": {"by": "keyword_in_container", "container": ID("ga3"),
+                                                         "class": "android.widget.TextView"}})

@@ -71,5 +71,20 @@
     "tap_card_without_keyword": true,
     "on_reject": "back_to_live",
     "card_detector": "method B: id/j8y present inside the card zone (validated 02_card vs 02b_no_card); tap by coordinate tap_point, never on j8y, never in no_tap_rects."
+  },
+  "detail": {
+    "_comment": "Detail page title has no resource-id. Search TextViews whose centre is inside container id/ga3 (bottom sheet [0,722][1260,2674]); >=1 TextView containing a keyword = pass. Real title is around [48,2312][1125,2377], starts with '【Karlyn】' and is truncated with '…'. Shop-name rids are excluded.",
+    "title_container": "com.ss.android.ugc.trill:id/ga3",
+    "title_class": "android.widget.TextView",
+    "exclude_rids": [
+      "com.ss.android.ugc.trill:id/wnz"
+    ]
+  },
+  "checkout_title": {
+    "_comment": "Product title at checkout = id/taj. NEVER id/wnz (shop name 'KarlynOfficial' — matched the recon keyword by coincidence).",
+    "rid": "com.ss.android.ugc.trill:id/taj",
+    "forbidden_rids": [
+      "com.ss.android.ugc.trill:id/wnz"
+    ]
   }
 }

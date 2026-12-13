@@ -19,7 +19,7 @@ from typing import Any, Callable
 from shared.config import Config
 from shared.logger import EventLogger
 from shared.price import has_currency, parse_price
-from shared.safety import check_detail, check_order, check_tap_point
+from shared.safety import check_detail, check_order, check_tap_point, keyword_match
 
 from .device import Device, Elem
 from .selectors import TEXT_NODES, BotSelectors
@@ -146,12 +146,16 @@ class Sniper:
         t_card = self.log.log("tap_card", x=c.tap_x, y=c.tap_y, rtt_ms=ms)["ts_ms"]
 
         # ---- detail page
-        title_el = self._wait(lambda: self._find_one([self.sel.detail_title]))
-        if not title_el:
-            self.log.log("aborted", step="detail", reason="detail_timeout", activity=self._activity())
-            return self.back_to_live("detail_timeout")
-        title = title_el.text
-        self.log.log("detail_seen", title=title, since_tap_card_ms=self._since(t_card))
+        title = self._wait(lambda: self._detail_title()[1])
+        texts: list[str] = []
+        if not title:
+            loaded, _, texts = self._detail_title()
+            if not loaded:
+                self.log.log("aborted", step="detail", reason="detail_timeout", activity=self._activity())
+                return self.back_to_live("detail_timeout")
+            title = ""          # page is there but no title with a keyword -> check_detail rejects
+        self.log.log("detail_seen", title=title, since_tap_card_ms=self._since(t_card),
+                     **({"texts_in_container": texts[:8]} if texts else {}))
         dec = check_detail(self.cfg, title=title, orders_done=self.orders_done, killed=self.kill.is_set())
         if not dec.ok:
             self.log.log("detail_rejected", reason=dec.reason, title=title)
@@ -187,6 +191,29 @@ class Sniper:
             return self.back_to_live("checkout_timeout")
 
         return self.at_checkout(t_card)
+
+    def _detail_title(self) -> tuple[bool, str | None, list[str]]:
+        """(page loaded, title to check, texts seen).
+
+        resourceId selector: the node's text.
+        keyword_in_container: TextViews whose centre is inside the single container (shop-name rids
+        excluded); the title is the first one containing a keyword (>=1 hit = pass, per user decision).
+        """
+        sel = self.sel.detail_title
+        if sel["by"] != "keyword_in_container":
+            el = self._find_one([sel])
+            return (el is not None, el.text if el else None, [])
+        conts = self._find({"by": "resourceId", "value": sel["container"]})
+        if len(conts) != 1:
+            return False, None, []
+        l, t, r, b = conts[0].bounds
+        ex = set(sel.get("exclude_rids", []))
+        inside = [e for e in self._find({"by": "className", "value": sel["class"]})
+                  if e.text and e.rid not in ex and l <= e.center[0] < r and t <= e.center[1] < b]
+        if not inside:
+            return False, None, []
+        hit = next((e.text for e in inside if keyword_match(e.text, self.cfg.keywords)), None)
+        return True, hit, [e.text for e in inside]
 
     def choose_variant(self) -> str:
         v = self.sel.variant

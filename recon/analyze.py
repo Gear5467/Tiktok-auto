@@ -461,13 +461,54 @@ def find_button(nodes: list[Node], po: dict[str, Any], extra_nots: list[str] = (
             "excluded": [_node_info(n) for n in excluded]}
 
 
-def find_title(nodes: list[Node], keywords: list[str], known_rid: str | None = None) -> dict[str, Any]:
+def in_container(nodes: list[Node], container_rid: str, cls: str, exclude_rids: list[str] = ()) -> tuple[list[Node], list[Node]]:
+    """(containers, text nodes of class `cls` whose centre lies inside the single container).
+    Same semantics as the bot's keyword_in_container selector."""
+    conts = [n for n in nodes if n.rid == container_rid and n.area > 0]
+    if len(conts) != 1:
+        return conts, []
+    l, t, r, b = conts[0].bounds
+    ex = set(exclude_rids)
+    inside = [n for n in nodes if n.cls == cls and n.text and n.rid not in ex
+              and l <= (n.bounds[0] + n.bounds[2]) / 2 < r and t <= n.cy < b]
+    return conts, inside
+
+
+def find_title_in_container(nodes: list[Node], keywords: list[str], kd: dict[str, Any]) -> dict[str, Any]:
+    """Detail page title without a resource-id: >=1 TextView inside the container containing a keyword."""
+    rid, cls, ex = kd["title_container"], kd.get("title_class", "android.widget.TextView"), kd.get("exclude_rids", [])
+    sel = {"by": "keyword_in_container", "container": rid, "class": cls, "exclude_rids": ex}
+    conts, inside = in_container(nodes, rid, cls, ex)
+    base = {"source": "known", "selector": None, "text": None,
+            "container": [_node_info(c) for c in conts]}
+    if len(conts) != 1:
+        return {**base, "status": "NOT_FOUND", "reason": f"container `{rid}` พบ {len(conts)} node (ต้องเป็น 1)",
+                "candidates": []}
+    if not keywords:
+        return {**base, "status": "NOT_FOUND", "reason": "ไม่ได้ส่ง --keyword — ตรวจไม่ได้ว่าเจอชื่อสินค้าใน container",
+                "candidates": [_node_info(n) for n in inside[:10]]}
+    hits = [n for n in inside if any(_fold(k) in _fold(n.text) for k in keywords if k.strip())]
+    if not hits:
+        return {**base, "status": "NOT_FOUND", "reason": f"ไม่มี {cls.rsplit('.', 1)[-1]} ใน `{rid}` ที่มี keyword",
+                "candidates": [_node_info(n) for n in inside[:10]]}
+    return {**base, "status": "FOUND", "selector": sel, "text": hits[0].text,
+            "reason": f"เจอ keyword ใน {len(hits)} node ใน container", "candidates": [_node_info(n) for n in hits]}
+
+
+def find_title(nodes: list[Node], keywords: list[str], known_rid: str | None = None,
+               forbidden_rids: list[str] = ()) -> dict[str, Any]:
     """Product title node on the detail / checkout page.
 
     With known_rid: that resource-id must exist exactly once and carry text.
     Otherwise: the node(s) whose text contains a recon keyword; FOUND only if exactly one
     such node has a resource-id that is unique on the screen.
+    forbidden_rids (e.g. the shop name) are never used, even if they contain the keyword.
     """
+    forb = set(forbidden_rids)
+    if known_rid and known_rid in forb:
+        return {"status": "NOT_FOUND", "source": "known", "selector": None, "text": None,
+                "reason": f"config error: `{known_rid}` อยู่ใน forbidden_rids", "candidates": []}
+    nodes = [n for n in nodes if n.rid not in forb]
     if known_rid:
         ns = [n for n in nodes if n.rid == known_rid]
         if len(ns) == 1 and ns[0].text:
@@ -921,12 +962,19 @@ def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None
     result["variant_step"] = vstep["name"] if vstep else None
     result["live_activity"] = (cstep or step("01_live") or {}).get("meta", {}).get("activity") if (cstep or step("01_live")) else None
     result["detail_activity"] = dstep["meta"].get("activity") if dstep else None
-    result["detail_title"] = find_title(dstep["nodes"], keywords, kd.get("title_rid")) if dstep else None
+    if not dstep:
+        result["detail_title"] = None
+    elif kd.get("title_container"):
+        result["detail_title"] = find_title_in_container(dstep["nodes"], keywords, kd)
+    else:
+        result["detail_title"] = find_title(dstep["nodes"], keywords, kd.get("title_rid"), kd.get("exclude_rids", []))
     result["detail_buy"] = (find_button(dstep["nodes"], {"rid": kd.get("buy_rid"),
                                                           "text_startswith": kd.get("buy_text", "ซื้อเลย")})
                             if dstep else None)
-    result["checkout_title"] = (find_title(co["nodes"], keywords, ((known or {}).get("checkout_title") or {}).get("rid"))
+    kct = (known or {}).get("checkout_title") or {}
+    result["checkout_title"] = (find_title(co["nodes"], keywords, kct.get("rid"), kct.get("forbidden_rids", []))
                                 if co else None)
+    result["title_forbidden_rids"] = sorted(set(kct.get("forbidden_rids", [])) | set(kd.get("exclude_rids", [])))
     result["variant"] = find_variant(dstep["nodes"], vstep["nodes"], known) if dstep and vstep else None
     result["card_detector"] = None
     if kz.get("detector") and cstep and nstep and zone:
@@ -1256,6 +1304,7 @@ def selectors_json(res: dict[str, Any]) -> dict[str, Any]:
                        if res.get("detail_buy") and res["detail_buy"]["status"] == "FOUND" else None),
         "checkout_title": (res["checkout_title"]["selector"] if res.get("checkout_title") and
                            res["checkout_title"]["status"] == "FOUND" else None),
+        "title_forbidden_rids": res.get("title_forbidden_rids", []),
         "variant": ({"marker": res["variant"]["marker"], "confirm": res["variant"]["confirm"]["selectors"],
                      "groups": [{"option": g["option"]} for g in res["variant"]["groups"]]}
                     if res.get("variant") and res["variant"]["status"] == "FOUND" else None),
