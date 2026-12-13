@@ -71,6 +71,8 @@ class Node:
     long_clickable: bool = False
     focusable: bool = False
     visible: bool = True
+    selected: bool = False
+    checked: bool = False
     children: list[int] = field(default_factory=list)
 
     @property
@@ -123,6 +125,8 @@ def parse_xml(xml: str) -> list[Node]:
                 long_clickable=el.get("long-clickable") == "true",
                 focusable=el.get("focusable") == "true",
                 visible=el.get("visible-to-user", "true") == "true",
+                selected=el.get("selected") == "true",
+                checked=el.get("checked") == "true",
             ))
             if parent is not None:
                 nodes[parent].children.append(idx)
@@ -409,11 +413,17 @@ def find_checkout_total(nodes: list[Node], known: dict[str, Any] | None = None) 
 def find_place_order(nodes: list[Node], known: dict[str, Any] | None) -> dict[str, Any]:
     """Locate the final 'place order' button. Recon only reports it — never taps."""
     po = (known or {}).get("place_order") or {"rid": None, "text_startswith": "สั่งซื้อ", "not_buttons": NOT_BUTTONS}
-    nots = list(dict.fromkeys([*po.get("not_buttons", []), *NOT_BUTTONS]))
+    return find_button(nodes, po, extra_nots=NOT_BUTTONS)
+
+
+def find_button(nodes: list[Node], po: dict[str, Any], extra_nots: list[str] = ()) -> dict[str, Any]:
+    """Locate one button by resource-id and/or text prefix; both must agree if both resolve.
+    po = {"rid": str|None, "text_startswith": str, "not_buttons": [...]}"""
+    nots = list(dict.fromkeys([*po.get("not_buttons", []), *extra_nots]))
     sel_rid = {"by": "resourceId", "value": po["rid"]} if po.get("rid") else None
-    sel_txt = {"by": "text_startswith", "value": po["text_startswith"], "not": nots}
+    sel_txt = {"by": "text_startswith", "value": po["text_startswith"], "not": nots} if po.get("text_startswith") else None
     by_rid = resolve(sel_rid, nodes) if sel_rid else []
-    by_txt = resolve(sel_txt, nodes)
+    by_txt = resolve(sel_txt, nodes) if sel_txt else []
     excluded = [n for n in nodes if any(n.label.startswith(x) for x in nots)]
 
     def tgt(ns):
@@ -427,10 +437,11 @@ def find_place_order(nodes: list[Node], known: dict[str, Any] | None) -> dict[st
             sels.append(sel_rid)
         else:
             notes.append(f"`{po['rid']}` พบ {len(by_rid)} node" + ("" if t_rid or len(by_rid) != 1 else " แต่กดไม่ได้"))
-    if len(by_txt) == 1 and t_txt:
-        sels.append(sel_txt)
-    else:
-        notes.append(f"text ขึ้นต้น {po['text_startswith']!r} พบ {len(by_txt)} node")
+    if sel_txt:
+        if len(by_txt) == 1 and t_txt:
+            sels.append(sel_txt)
+        else:
+            notes.append(f"text ขึ้นต้น {po['text_startswith']!r} พบ {len(by_txt)} node")
 
     if sel_rid in sels and sel_txt in sels and t_rid.idx != t_txt.idx \
             and not _is_ancestor(nodes, t_rid, t_txt) and not _is_ancestor(nodes, t_txt, t_rid):
@@ -446,6 +457,143 @@ def find_place_order(nodes: list[Node], known: dict[str, Any] | None) -> dict[st
             "target": _node_info(target) if target else None,
             "matched_rid": [_node_info(n) for n in by_rid], "matched_text": [_node_info(n) for n in by_txt],
             "excluded": [_node_info(n) for n in excluded]}
+
+
+def find_title(nodes: list[Node], keywords: list[str], known_rid: str | None = None) -> dict[str, Any]:
+    """Product title node on the detail / checkout page.
+
+    With known_rid: that resource-id must exist exactly once and carry text.
+    Otherwise: the node(s) whose text contains a recon keyword; FOUND only if exactly one
+    such node has a resource-id that is unique on the screen.
+    """
+    if known_rid:
+        ns = [n for n in nodes if n.rid == known_rid]
+        if len(ns) == 1 and ns[0].text:
+            return {"status": "FOUND", "source": "known", "selector": {"by": "resourceId", "value": known_rid},
+                    "text": ns[0].text, "candidates": [_node_info(ns[0])]}
+        return {"status": "NOT_FOUND", "source": "known", "selector": None, "text": None,
+                "reason": f"`{known_rid}` พบ {len(ns)} node" + ("" if len(ns) != 1 else " แต่ไม่มี text"),
+                "candidates": [_node_info(n) for n in ns]}
+    if not keywords:
+        return {"status": "NOT_FOUND", "source": "keyword", "selector": None, "text": None,
+                "reason": "ไม่ได้ส่ง --keyword (คำจากชื่อสินค้าที่ใช้ทำ recon)", "candidates": []}
+    hits = [n for n in keyword_nodes(nodes, keywords) if n.text]
+    unique = [n for n in hits if n.rid and sum(1 for m in nodes if m.rid == n.rid) == 1]
+    if len(unique) == 1:
+        n = unique[0]
+        return {"status": "FOUND", "source": "keyword", "selector": {"by": "resourceId", "value": n.rid},
+                "text": n.text, "candidates": [_node_info(h) for h in hits]}
+    why = ("ไม่เจอ node ที่มี keyword" if not hits else
+           f"เจอ {len(hits)} node ที่มี keyword แต่มี resource-id ไม่ซ้ำ {len(unique)} ตัว (ต้องเป็น 1) — "
+           "ระบุ rid เองใน known_selectors.json")
+    return {"status": "NOT_FOUND", "source": "keyword", "selector": None, "text": None, "reason": why,
+            "candidates": [_node_info(h) for h in hits]}
+
+
+CONFIRM_WORDS = ["ซื้อเลย", "ยืนยัน", "ตกลง", "ถัดไป", "ชำระเงิน", "buy now", "confirm", "ok", "next"]
+OUT_OF_STOCK_WORDS = ["หมด", "สินค้าหมด", "out of stock", "sold out"]
+NON_OPTION_WORDS = ["ปิด", "close", "จำนวน", "quantity"]
+
+
+def _sig(n: Node) -> tuple:
+    return (n.rid, n.cls, n.label, n.bounds)
+
+
+def find_variant(detail: list[Node], variant: list[Node], known: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The option sheet that pops up after tapping ซื้อเลย: option groups + confirm button.
+
+    Only nodes that are new compared with 03_detail count (the detail page may still be
+    in the dump behind the sheet). Recon only reports — never taps.
+    """
+    kv = (known or {}).get("variant") or {}
+    old = {_sig(n) for n in detail}
+    old_rids = {n.rid for n in detail if n.rid}
+    new = [n for n in variant if n.visible and n.area > 0 and _sig(n) not in old]
+    new_idx = {n.idx for n in new}
+
+    # confirm button
+    conf_cands = []
+    for n in new:
+        if n.label and len(n.label) <= 20 and any(_fold(n.label).startswith(_fold(w)) for w in CONFIRM_WORDS):
+            t = clickable_target(variant, n)
+            if t:
+                conf_cands.append((n, t))
+    confirm = None
+    if kv.get("confirm_rid") or kv.get("confirm_text"):
+        btn = find_button(variant, {"rid": kv.get("confirm_rid"), "text_startswith": kv.get("confirm_text")})
+        confirm = btn if btn["status"] == "FOUND" else None
+    elif len(conf_cands) == 1:
+        n, t = conf_cands[0]
+        sels = []
+        if t.rid and sum(1 for m in variant if m.rid == t.rid) == 1:
+            sels.append({"by": "resourceId", "value": t.rid})
+        if n.text and sum(1 for m in variant if m.text.startswith(n.text)) == 1:
+            sels.append({"by": "text_startswith", "value": n.text, "not": []})
+        if sels:
+            confirm = {"status": "FOUND", "selectors": sels, "target": _node_info(t), "label": n.label}
+
+    # option chips: new, clickable, short label, not confirm/close/quantity, grouped by resource-id
+    opts = []
+    for n in new:
+        t = clickable_target(variant, n)
+        if not t or t.idx not in new_idx or not n.label or len(n.label) > 30:
+            continue
+        f = _fold(n.label)
+        if any(f.startswith(_fold(w)) for w in CONFIRM_WORDS + NON_OPTION_WORDS):
+            continue
+        if re.fullmatch(r"[+\-−×x✕\d\s]+", n.label) or has_currency(n.label):
+            continue
+        if confirm and t.bounds_str() == confirm["target"]["bounds"]:
+            continue
+        opts.append((n, t))
+    by_rid: dict[str, list[tuple[Node, Node]]] = {}
+    no_rid = []
+    for n, t in opts:
+        if t.rid:
+            by_rid.setdefault(t.rid, []).append((n, t))
+        else:
+            no_rid.append((n, t))
+    groups = []
+    for rid, items in by_rid.items():
+        seen, chips = set(), []
+        for n, t in sorted(items, key=lambda x: (x[1].bounds[1], x[1].bounds[0])):
+            if t.idx in seen:
+                continue
+            seen.add(t.idx)
+            oos = any(w in _fold(n.label) for w in OUT_OF_STOCK_WORDS)
+            chips.append({"label": n.label, "bounds": t.bounds_str(), "enabled": t.enabled,
+                          "selected": t.selected or t.checked or n.selected, "out_of_stock": oos,
+                          "selectable": t.enabled and not oos})
+        first = next((c for c in chips if c["selectable"]), None)
+        groups.append({"option": {"by": "resourceId", "value": rid}, "options": chips,
+                       "already_selected": next((c["label"] for c in chips if c["selected"]), None),
+                       "first_selectable": first["label"] if first else None})
+    groups.sort(key=lambda g: g["options"][0]["bounds"])
+
+    marker_rid = None
+    if groups:
+        marker_rid = groups[0]["option"]["value"]
+    elif confirm and confirm["selectors"][0]["by"] == "resourceId":
+        marker_rid = confirm["selectors"][0]["value"]
+    if marker_rid and marker_rid in old_rids:
+        marker_rid = None
+
+    problems = []
+    if not confirm:
+        problems.append(f"ปุ่มยืนยัน: เจอ {len(conf_cands)} ปุ่ม (ต้องเป็น 1 ที่มี selector ไม่ซ้ำ)")
+    if not groups:
+        problems.append("ไม่เจอกลุ่มตัวเลือกที่มี resource-id" + (f" (มี {len(no_rid)} ตัวเลือกไม่มี rid)" if no_rid else ""))
+    if any(g["first_selectable"] is None for g in groups):
+        problems.append("มีกลุ่มที่ไม่มีตัวเลือกที่เลือกได้")
+    if not marker_rid:
+        problems.append("ไม่มี resource-id ที่ใช้ยืนยันว่าหน้าตัวเลือกเด้งขึ้น (ต้องไม่มีในหน้ารายละเอียด)")
+    status = "FOUND" if not problems else "NOT_FOUND"
+    return {"status": status, "reason": "เจอกลุ่มตัวเลือก + ปุ่มยืนยัน" if status == "FOUND" else "; ".join(problems),
+            "marker": {"by": "resourceId", "value": marker_rid} if marker_rid else None,
+            "groups": groups, "confirm": confirm,
+            "confirm_candidates": [{"label": n.label, "target": _node_info(t)} for n, t in conf_cands],
+            "options_without_rid": [{"label": n.label, "bounds": t.bounds_str()} for n, t in no_rid],
+            "new_nodes": len(new)}
 
 
 def is_excluded(nodes: list[Node], n: Node, exclude_rids: set[str]) -> bool:
@@ -762,6 +910,22 @@ def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None
         result["card_presence"] = {"status": "NO_DATA", "reason": "ไม่มีไฟล์ " + ", ".join(f"`{m}.xml`" for m in missing)
                                    if missing else "ไม่ได้กำหนดโซน", "chosen": None, "candidates": [],
                                    "only_with_card_rids": [], "alternatives": []}
+    def step(name):
+        return next((s for s in steps if s["name"] == name), None)
+
+    kd = (known or {}).get("detail") or {}
+    dstep, vstep = step(kd.get("step", "03_detail")), step(kd.get("variant_step", "03b_variant"))
+    result["detail_step"] = dstep["name"] if dstep else None
+    result["variant_step"] = vstep["name"] if vstep else None
+    result["live_activity"] = (cstep or step("01_live") or {}).get("meta", {}).get("activity") if (cstep or step("01_live")) else None
+    result["detail_activity"] = dstep["meta"].get("activity") if dstep else None
+    result["detail_title"] = find_title(dstep["nodes"], keywords, kd.get("title_rid")) if dstep else None
+    result["detail_buy"] = (find_button(dstep["nodes"], {"rid": kd.get("buy_rid"),
+                                                          "text_startswith": kd.get("buy_text", "ซื้อเลย")})
+                            if dstep else None)
+    result["checkout_title"] = (find_title(co["nodes"], keywords, ((known or {}).get("checkout_title") or {}).get("rid"))
+                                if co else None)
+    result["variant"] = find_variant(dstep["nodes"], vstep["nodes"], known) if dstep and vstep else None
     result["card_detector"] = None
     if kz.get("detector") and cstep and nstep and zone:
         disp = (cstep["meta"].get("display") or {})
@@ -894,6 +1058,51 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
             for a in cp["alternatives"]:
                 L.append(f"- {a}")
             L.append("")
+
+    # --- detail page + variant sheet
+    L.append(f"## หน้ารายละเอียด (`{res.get('detail_step')}`) — activity `{res.get('detail_activity')}`\n")
+    for key, name in (("detail_title", "ชื่อสินค้า (สำหรับ check_detail)"), ("detail_buy", "ปุ่ม \"ซื้อเลย\"")):
+        r = res.get(key)
+        if r is None:
+            L.append(f"- {name}: ไม่มีไฟล์ขั้นนี้")
+            continue
+        L.append(f"- {name}: **{r['status']}**" + (f" — {r.get('reason')}" if r["status"] != "FOUND" and r.get("reason") else ""))
+        sels = r.get("selectors") or ([r["selector"]] if r.get("selector") else [])
+        for sel in sels:
+            L.append(f"  - selector: `{json.dumps(sel, ensure_ascii=False)}`")
+        if r.get("text"):
+            L.append(f"  - text ตอน recon: `{_md_escape(r['text'])}`")
+        for c in (r.get("candidates") or [])[:8] if r["status"] != "FOUND" else []:
+            L.append(f"  - candidate: `{_md_escape(c['text'])}` rid=`{c['rid'] or '-'}` `{c['bounds']}`")
+    L.append("- ราคาหน้านี้: **ไม่อ่าน** (แยก node / ราคาเต็มขีดฆ่า) — ราคาเช็กที่ checkout เท่านั้น\n")
+    ct2 = res.get("checkout_title")
+    if ct2 is not None:
+        L.append(f"- ชื่อสินค้าที่ checkout (สำหรับ check_order): **{ct2['status']}**"
+                 + (f" — {ct2.get('reason')}" if ct2["status"] != "FOUND" else f" `{json.dumps(ct2['selector'])}`") + "\n")
+
+    v = res.get("variant")
+    L.append(f"## หน้าเลือกตัวเลือก (`{res.get('variant_step') or '03b_variant'}`)\n")
+    if v is None:
+        L.append("ไม่มีไฟล์ `03b_variant.xml` (หรือ `03_detail.xml`) — บอทจะ abort + back ถ้าเจอหน้านี้\n")
+    else:
+        L.append(f"**{v['status']}**: {v['reason']} (node ใหม่เทียบกับหน้ารายละเอียด {v['new_nodes']} ตัว)\n")
+        if v["marker"]:
+            L.append(f"- ตัวยืนยันว่าหน้าตัวเลือกเด้ง: `{json.dumps(v['marker'], ensure_ascii=False)}`")
+        if v["confirm"]:
+            for sel in v["confirm"]["selectors"]:
+                L.append(f"- ปุ่มยืนยัน: `{json.dumps(sel, ensure_ascii=False)}` ที่ `{v['confirm']['target']['bounds']}`")
+        else:
+            for c in v["confirm_candidates"]:
+                L.append(f"- candidate ปุ่มยืนยัน: `{c['label']}` `{c['target']['bounds']}`")
+        for g in v["groups"]:
+            L.append(f"- กลุ่ม `{g['option']['value']}`: เลือก **{_md_escape(str(g['first_selectable']))}**"
+                     + (f" (มีตัวที่เลือกไว้แล้ว: {g['already_selected']} → ไม่กดซ้ำ)" if g["already_selected"] else ""))
+            for c in g["options"]:
+                flag = "✓" if c["selectable"] else ("หมด" if c["out_of_stock"] else "disabled")
+                L.append(f"  - `{_md_escape(c['label'], 30)}` `{c['bounds']}` {flag}{' (selected)' if c['selected'] else ''}")
+        for o in v["options_without_rid"]:
+            L.append(f"- ตัวเลือกไม่มี rid: `{_md_escape(o['label'], 30)}` `{o['bounds']}`")
+        L.append("")
 
     # --- checkout activity
     ca = res.get("checkout_activity") or {}
@@ -1037,6 +1246,18 @@ def selectors_json(res: dict[str, Any]) -> dict[str, Any]:
                        "chat_excluded": len(cz["chat"])} if cz else None),
         "card_tap_policy": res.get("card_tap_policy"),
         "card_presence": _card_presence_json(res),
+        "live_activity": res.get("live_activity"),
+        "detail_activity": res.get("detail_activity"),
+        "detail_title": (res["detail_title"]["selector"] if res.get("detail_title") and
+                         res["detail_title"]["status"] == "FOUND" else None),
+        "detail_buy": ({"selectors": res["detail_buy"]["selectors"], "target": res["detail_buy"]["target"]}
+                       if res.get("detail_buy") and res["detail_buy"]["status"] == "FOUND" else None),
+        "checkout_title": (res["checkout_title"]["selector"] if res.get("checkout_title") and
+                           res["checkout_title"]["status"] == "FOUND" else None),
+        "variant": ({"marker": res["variant"]["marker"], "confirm": res["variant"]["confirm"]["selectors"],
+                     "groups": [{"option": g["option"]} for g in res["variant"]["groups"]]}
+                    if res.get("variant") and res["variant"]["status"] == "FOUND" else None),
+        "variant_status": (res["variant"]["status"] if res.get("variant") else "NO_DATA"),
         "buy_buttons": {
             s["name"]: [{"label": n.label, "attr": n.label_attr, "rid": n.rid, "bounds": n.bounds_str(),
                          "click_bounds": t.bounds_str() if t else None, "click_rid": t.rid if t else None}
@@ -1071,6 +1292,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"checkout total:    {ct['status'] + ' — ' + ct['reason'] if ct else 'NO CHECKOUT STEP'}")
     print(f"place order:       {po['status'] + ' — ' + po['reason'] if po else 'NO CHECKOUT STEP'}")
     print(f"card zone:         {cz['verdict'] if cz else 'skipped'}")
+    for key, name in (("detail_title", "detail title"), ("detail_buy", "detail buy"), ("checkout_title", "checkout title")):
+        r = res.get(key)
+        print(f"{name + ':':<19}{r['status'] + (' — ' + r['reason'] if r['status'] != 'FOUND' and r.get('reason') else '') if r else 'NO STEP'}")
+    v = res.get("variant")
+    print(f"variant:           {v['status'] + ' — ' + v['reason'] if v else 'NO STEP (03b_variant)'}")
     cp = res["card_presence"]
     print(f"card presence:     {cp['status']} — {cp['reason']} (auto, reference only)" if res.get("card_detector")
           else f"card presence:     {cp['status']} — {cp['reason']}")
