@@ -63,6 +63,9 @@ python -m recon.analyze recon/captures/<โฟลเดอร์ที่ได�
 - ครั้งแรก uiautomator2 จะติดตั้ง agent ลงมือถือ ถ้า vivo ถามให้กดอนุญาต
 - ถ้าไลฟ์เปลี่ยนเร็ว กด `r` เพื่อถ่ายซ้ำขั้นนั้นได้
 - `flow.md` มีที่อยู่จัดส่ง (เบอร์โทร mask แล้ว) — ตรวจก่อน commit
+- `recon/known_selectors.json` = selector ที่ยืนยันจาก dump จริงแล้ว (total_price, wu8, OrderSubmitActivity, โซนการ์ด)
+  analyze จะตรวจซ้ำกับ dump ใหม่ทุกครั้ง ถ้าไม่ผ่านจะขึ้น NOT_FOUND — แก้ไฟล์นี้เมื่อ TikTok อัปเดตแล้ว id เปลี่ยน
+- โซนการ์ดเปลี่ยนได้: `--card-zone 2045 2305` (px บนจอจริง), ไม่ใช้ known: `--no-known`
 
 ## shared/
 - `load_config(path, arm=False)` — validate config; armed เฉพาะเมื่อ CLI ส่ง `--arm`

@@ -1,0 +1,25 @@
+{
+  "_comment": "Hand-confirmed from the real dump recon/captures/20261213-203243 (TikTok TH, com.ss.android.ugc.trill). analyze.py validates every entry against each new dump; an entry that does not validate becomes NOT_FOUND, never a guess. Obfuscated ids such as wu8 change when TikTok updates — re-run recon before every live.",
+  "package": "com.ss.android.ugc.trill",
+  "checkout_activity": "OrderSubmitActivity",
+  "checkout_total": {
+    "value_rid": "com.ss.android.ugc.trill:id/total_price",
+    "label_rid": "com.ss.android.ugc.trill:id/total_title",
+    "label_startswith": "ยอดรวม",
+    "label_example": "ยอดรวม (1 รายการ)"
+  },
+  "forbidden_total": {
+    "_comment": "id/desc = 'ยอดรวมค่าสินค้า' (merchandise subtotal, not the amount to pay). Never read the price from these.",
+    "rids": ["com.ss.android.ugc.trill:id/desc"],
+    "label_startswith": ["ยอดรวมค่าสินค้า", "ยอดรวมค่าจัดส่ง"]
+  },
+  "place_order": {
+    "rid": "com.ss.android.ugc.trill:id/wu8",
+    "text_startswith": "สั่งซื้อ",
+    "not_buttons": ["สรุปคำสั่งซื้อ"]
+  },
+  "card_zone": {
+    "step": "02_card",
+    "y": [2045, 2305]
+  }
+}

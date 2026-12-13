@@ -1,12 +1,14 @@
 """Phase 0 recon analysis: read captures and write recon/flow.md + recon/selectors.json.
 
-    python -m recon.analyze recon/captures/<run>            # writes recon/flow.md
+    python -m recon.analyze recon/captures/<run>            # writes recon/flow.md + recon/selectors.json
     python -m recon.analyze <dir> --keyword "ชื่อสินค้า"      # also locate product title nodes
+    python -m recon.analyze <dir> --card-zone 2045 2305     # override the pinned-card zone (px, y)
 
-Rules (CLAUDE.md): never guess. The checkout total selector is reported only if
-exactly one unambiguous price node is tied to a "total" label and the selector
-re-resolves to that single node. Otherwise the report says NOT FOUND and lists
-the evidence so a human can decide.
+Rules (CLAUDE.md): never guess.
+- Hand-confirmed selectors live in recon/known_selectors.json. Each is re-validated
+  against the dump; one that fails validation is reported NOT_FOUND (no fallback guess).
+- The heuristic total finder only serves as a cross-check; if it disagrees with the
+  known selector the result is NOT_FOUND.
 """
 from __future__ import annotations
 
@@ -24,20 +26,32 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent))
 from shared.price import has_currency, parse_price, parse_prices  # noqa: E402
 
+KNOWN_PATH = ROOT / "known_selectors.json"
+
 TIKTOK_PACKAGES = {"com.ss.android.ugc.trill", "com.zhiliaoapp.musically", "com.ss.android.ugc.aweme"}
 
+# Matched with startswith (not "contains"): "สรุปคำสั่งซื้อ" is a heading, not a button.
 BUY_WORDS = ["ซื้อเลย", "ซื้อ", "สั่งซื้อ", "ชำระเงิน", "เพิ่มลงรถเข็น", "เพิ่มไปยังรถเข็น",
              "buy now", "buy", "place order", "checkout", "add to cart", "pay"]
+NOT_BUTTONS = ["สรุปคำสั่งซื้อ"]
 
 # Priority order: the first ones are the most specific "amount to pay" labels.
 TOTAL_LABELS = ["ยอดชำระทั้งหมด", "ยอดชำระเงินทั้งหมด", "ยอดรวมทั้งหมด", "รวมทั้งหมด", "ยอดชำระ",
-                "total payment", "total"]
+                "ยอดรวม", "total payment", "total"]
+# Look like totals but are NOT the amount to pay.
+EXCLUDED_TOTAL_LABELS = ["ยอดรวมค่าสินค้า", "ยอดรวมค่าจัดส่ง", "subtotal"]
 
 _BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 
 
 def _fold(s: str) -> str:
     return unicodedata.normalize("NFKC", s).casefold().strip()
+
+
+def load_known(path: Path | None = KNOWN_PATH) -> dict[str, Any] | None:
+    if path is None or not Path(path).exists():
+        return None
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 @dataclass
@@ -52,6 +66,9 @@ class Node:
     bounds: tuple[int, int, int, int]
     parent: int | None
     depth: int
+    enabled: bool = True
+    long_clickable: bool = False
+    focusable: bool = False
     children: list[int] = field(default_factory=list)
 
     @property
@@ -100,6 +117,9 @@ def parse_xml(xml: str) -> list[Node]:
                 bounds=b,  # type: ignore[arg-type]
                 parent=parent,
                 depth=depth,
+                enabled=el.get("enabled", "true") == "true",
+                long_clickable=el.get("long-clickable") == "true",
+                focusable=el.get("focusable") == "true",
             ))
             if parent is not None:
                 nodes[parent].children.append(idx)
@@ -121,6 +141,11 @@ def clickable_target(nodes: list[Node], n: Node) -> Node | None:
     if n.clickable:
         return n
     return next((a for a in ancestors(nodes, n) if a.clickable), None)
+
+
+def screen_height(nodes: list[Node], meta: dict[str, Any] | None = None) -> int:
+    h = ((meta or {}).get("display") or {}).get("height")
+    return int(h) if h else max((n.bounds[3] for n in nodes), default=0)
 
 
 # ---------------------------------------------------------------- readability
@@ -162,15 +187,16 @@ def price_nodes(nodes: list[Node]) -> list[Node]:
     return [n for n in nodes if n.label and has_currency(n.label) and parse_prices(n.label)]
 
 
+def is_buy_label(label: str) -> bool:
+    f = _fold(label)
+    if any(f.startswith(_fold(x)) for x in NOT_BUTTONS):
+        return False
+    return any(f.startswith(w) for w in BUY_WORDS)
+
+
 def buy_buttons(nodes: list[Node]) -> list[tuple[Node, Node | None]]:
-    out = []
-    for n in nodes:
-        if not n.label or len(n.label) > 30:
-            continue
-        f = _fold(n.label)
-        if any(w in f for w in BUY_WORDS):
-            out.append((n, clickable_target(nodes, n)))
-    return out
+    return [(n, clickable_target(nodes, n)) for n in nodes
+            if n.label and len(n.label) <= 30 and is_buy_label(n.label)]
 
 
 def keyword_nodes(nodes: list[Node], keywords: list[str]) -> list[Node]:
@@ -178,8 +204,13 @@ def keyword_nodes(nodes: list[Node], keywords: list[str]) -> list[Node]:
     return [n for n in nodes if n.label and any(k in _fold(n.label) for k in ks)]
 
 
-def _total_label_of(n: Node) -> str | None:
-    if not n.label:
+def _excluded_label(label: str, extra: list[str] = ()) -> bool:
+    f = _fold(label)
+    return any(f.startswith(_fold(x)) for x in [*EXCLUDED_TOTAL_LABELS, *extra])
+
+
+def _total_label_of(n: Node, excluded: list[str] = ()) -> str | None:
+    if not n.label or _excluded_label(n.label, excluded):
         return None
     f = _fold(n.label)
     for lab in TOTAL_LABELS:
@@ -210,10 +241,14 @@ def _dedupe_nested(nodes: list[Node], cands: list[Node]) -> list[Node]:
 # ---------------------------------------------------------------- selectors
 
 def resolve(selector: dict[str, Any], nodes: list[Node]) -> list[Node]:
-    """Re-run a selector against a dump. Same semantics the bots must implement."""
+    """Re-run a selector against a dump. Same semantics the bots (B: Python, A: JS) must implement."""
     by = selector["by"]
     if by == "resourceId":
         return [n for n in nodes if n.rid == selector["value"]]
+    if by == "text_startswith":
+        nots = selector.get("not", [])
+        return [n for n in nodes if n.text.startswith(selector["value"])
+                and not any(n.text.startswith(x) for x in nots)]
     if by == "label_inline":
         attr, prefix = selector["attr"], selector["startswith"]
         return [n for n in nodes if (n.text if attr == "text" else n.desc).startswith(prefix)]
@@ -232,6 +267,8 @@ def resolve(selector: dict[str, Any], nodes: list[Node]) -> list[Node]:
 def _u2_expr(sel: dict[str, Any]) -> str:
     if sel["by"] == "resourceId":
         return f'd(resourceId="{sel["value"]}")'
+    if sel["by"] == "text_startswith":
+        return f'd(textStartsWith="{sel["value"]}")'
     if sel["by"] == "label_inline":
         k = "textStartsWith" if sel["attr"] == "text" else "descriptionStartsWith"
         return f'd({k}="{sel["startswith"]}")'
@@ -240,25 +277,29 @@ def _u2_expr(sel: dict[str, Any]) -> str:
     return f'd({k}="{lab["startswith"]}")  -> price node on same row, right of label'
 
 
-def find_checkout_total(nodes: list[Node]) -> dict[str, Any]:
-    """Locate the single unambiguous 'amount to pay' node. Never guesses."""
+def _node_info(n: Node) -> dict[str, Any]:
+    return {"text": n.label, "attr": n.label_attr, "rid": n.rid, "class": n.cls, "bounds": n.bounds_str()}
+
+
+def heuristic_totals(nodes: list[Node], forbidden_rids: set[str] = frozenset(),
+                     excluded_labels: list[str] = ()) -> tuple[list[dict], list[dict], int]:
+    """Label-based finder. Returns (found, evidence, n_labels)."""
     evidence: list[dict[str, Any]] = []
     found: list[dict[str, Any]] = []
-
-    label_nodes = [(n, lab) for n in nodes if (lab := _total_label_of(n))]
+    label_nodes = [(n, lab) for n in nodes
+                   if n.rid not in forbidden_rids and (lab := _total_label_of(n, excluded_labels))]
     label_nodes.sort(key=lambda x: TOTAL_LABELS.index(x[1]))
 
     for L, lab in label_nodes:
         ev: dict[str, Any] = {"label_text": L.label, "label_attr": L.label_attr,
                               "label_rid": L.rid, "label_bounds": L.bounds_str()}
-        inline = has_currency(L.label) and parse_prices(L.label)
-        if inline:
-            val = parse_price(L.label)
+        if has_currency(L.label) and parse_prices(L.label):
             cands = [L]
         else:
             cands = _dedupe_nested(nodes, [p for p in price_nodes(nodes)
                                            if p is not L and _same_row(L, p) and p.bounds[0] >= L.bounds[0]])
-            val = parse_price(cands[0].label) if len(cands) == 1 else None
+        cands = [c for c in cands if c.rid not in forbidden_rids and not _excluded_label(c.label, excluded_labels)]
+        val = parse_price(cands[0].label) if len(cands) == 1 else None
         ev["candidates"] = [{"text": c.label, "rid": c.rid, "bounds": c.bounds_str(),
                              "prices": parse_prices(c.label)} for c in cands]
         if not cands:
@@ -272,42 +313,176 @@ def find_checkout_total(nodes: list[Node]) -> dict[str, Any]:
             sels = []
             if V.rid and sum(1 for n in nodes if n.rid == V.rid) == 1:
                 sels.append({"by": "resourceId", "value": V.rid})
-            label_unique = sum(1 for n in nodes if n.label_attr == L.label_attr and n.label.startswith(lab_prefix(L))) == 1
+            prefix = lab_prefix(L)
+            label_unique = sum(1 for n in nodes if n.label_attr == L.label_attr and n.label.startswith(prefix)) == 1
             if label_unique:
                 if V is L:
-                    sels.append({"by": "label_inline", "attr": L.label_attr, "startswith": lab_prefix(L)})
+                    sels.append({"by": "label_inline", "attr": L.label_attr, "startswith": prefix})
                 else:
-                    sels.append({"by": "label_row", "label": {"attr": L.label_attr, "startswith": lab_prefix(L)}})
-            # self-check: every selector must resolve to exactly this node
+                    sels.append({"by": "label_row", "label": {"attr": L.label_attr, "startswith": prefix}})
             sels = [s for s in sels if [n.idx for n in resolve(s, nodes)] == [V.idx]]
             if not sels:
                 ev["result"] = "value found but no selector resolves uniquely to it"
             else:
                 ev["result"] = "ok"
-                found.append({"label": lab, "value": val, "node": {"text": V.label, "attr": V.label_attr,
-                              "rid": V.rid, "class": V.cls, "bounds": V.bounds_str()},
+                found.append({"source": "heuristic", "label": lab, "value": val, "node": _node_info(V),
                               "selectors": sels, "u2": [_u2_expr(s) for s in sels]})
         evidence.append(ev)
+    return found, evidence, len(label_nodes)
 
-    values = {f["value"] for f in found}
-    if not label_nodes:
-        status, why = "NOT_FOUND", "ไม่พบ label ยอดรวม (" + ", ".join(TOTAL_LABELS) + ") ใน UI tree"
-    elif not found:
-        status, why = "NOT_FOUND", "เจอ label แต่ไม่มีค่าราคาที่ไม่กำกวม — ดู evidence"
-    elif len(values) > 1:
-        status, why = "NOT_FOUND", f"label ต่างกันให้ราคาไม่ตรงกัน {sorted(values)} — ไม่รู้ว่าตัวไหนถูก"
+
+def validate_known_total(nodes: list[Node], known: dict[str, Any]) -> tuple[dict | None, str]:
+    """Check the hand-confirmed total selector against this dump. Returns (found, problem)."""
+    kt = known["checkout_total"]
+    forb = known.get("forbidden_total", {})
+    if kt["value_rid"] in forb.get("rids", []):
+        return None, "config error: value_rid is in forbidden_total.rids"
+    vals = [n for n in nodes if n.rid == kt["value_rid"]]
+    if len(vals) != 1:
+        return None, f"`{kt['value_rid']}` พบ {len(vals)} node (ต้องเป็น 1 พอดี)"
+    V = vals[0]
+    if not has_currency(V.label):
+        return None, f"`{kt['value_rid']}` ไม่มีสกุลเงินในข้อความ: {V.label!r}"
+    val = parse_price(V.label)
+    if val is None:
+        return None, f"`{kt['value_rid']}` อ่านราคาไม่ได้หรือกำกวม: {V.label!r}"
+    labels = [n for n in nodes if n.rid == kt["label_rid"]]
+    if len(labels) != 1:
+        return None, f"label `{kt['label_rid']}` พบ {len(labels)} node (ต้องเป็น 1 พอดี)"
+    L = labels[0]
+    if not L.label.startswith(kt["label_startswith"]) or _excluded_label(L.label, forb.get("label_startswith", [])):
+        return None, f"label `{kt['label_rid']}` ข้อความไม่ตรง: {L.label!r} (ต้องขึ้นต้น {kt['label_startswith']!r} " \
+                     f"และไม่ใช่ {forb.get('label_startswith', [])})"
+    sel = {"by": "resourceId", "value": kt["value_rid"]}
+    return {"source": "known", "label": L.label, "value": val, "node": _node_info(V),
+            "label_node": _node_info(L),
+            "selectors": [sel], "u2": [_u2_expr(sel)],
+            "require_label": {"by": "resourceId", "value": kt["label_rid"], "startswith": kt["label_startswith"],
+                              "not_startswith": forb.get("label_startswith", [])}}, ""
+
+
+def find_checkout_total(nodes: list[Node], known: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Locate the single unambiguous 'amount to pay' node. Never guesses.
+
+    With `known` (recon/known_selectors.json) the hand-confirmed resource-id is primary
+    and must validate; the heuristic result is only a cross-check.
+    """
+    forb = (known or {}).get("forbidden_total", {})
+    forbidden_rids = set(forb.get("rids", []))
+    excluded = forb.get("label_startswith", [])
+    heur, evidence, n_labels = heuristic_totals(nodes, forbidden_rids, excluded)
+
+    def out(status, why, primary=None, cross=()):
+        return {"status": status, "reason": why, "primary": primary, "cross_checks": list(cross),
+                "evidence": evidence, "forbidden_rids": sorted(forbidden_rids)}
+
+    if known and known.get("checkout_total"):
+        prim, problem = validate_known_total(nodes, known)
+        if prim is None:
+            return out("NOT_FOUND", f"selector ที่ยืนยันแล้ว (known_selectors.json) ใช้กับ dump นี้ไม่ได้: {problem}")
+        bad = [h for h in heur if h["value"] != prim["value"]]
+        if bad:
+            return out("NOT_FOUND", f"`{prim['node']['rid']}` = {prim['value']} แต่ label อื่นให้ราคา "
+                                    f"{sorted({h['value'] for h in bad})} — ไม่ตรงกัน ไม่รู้ว่าตัวไหนถูก")
+        return out("FOUND", "ใช้ resource-id ที่ยืนยันแล้ว + label คู่กันถูกต้อง + อ่านราคาได้ไม่กำกวม", prim, heur)
+
+    values = {f["value"] for f in heur}
+    if not n_labels:
+        return out("NOT_FOUND", "ไม่พบ label ยอดรวม (" + ", ".join(TOTAL_LABELS) + ") ใน UI tree")
+    if not heur:
+        return out("NOT_FOUND", "เจอ label แต่ไม่มีค่าราคาที่ไม่กำกวม — ดู evidence")
+    if len(values) > 1:
+        return out("NOT_FOUND", f"label ต่างกันให้ราคาไม่ตรงกัน {sorted(values)} — ไม่รู้ว่าตัวไหนถูก")
+    return out("FOUND", "เจอ node ยอดชำระที่ไม่กำกวม และ selector resolve กลับได้ node เดียว", heur[0], heur[1:])
+
+
+def find_place_order(nodes: list[Node], known: dict[str, Any] | None) -> dict[str, Any]:
+    """Locate the final 'place order' button. Recon only reports it — never taps."""
+    po = (known or {}).get("place_order") or {"rid": None, "text_startswith": "สั่งซื้อ", "not_buttons": NOT_BUTTONS}
+    nots = list(dict.fromkeys([*po.get("not_buttons", []), *NOT_BUTTONS]))
+    sel_rid = {"by": "resourceId", "value": po["rid"]} if po.get("rid") else None
+    sel_txt = {"by": "text_startswith", "value": po["text_startswith"], "not": nots}
+    by_rid = resolve(sel_rid, nodes) if sel_rid else []
+    by_txt = resolve(sel_txt, nodes)
+    excluded = [n for n in nodes if any(n.label.startswith(x) for x in nots)]
+
+    def tgt(ns):
+        t = clickable_target(nodes, ns[0]) if len(ns) == 1 else None
+        return t
+
+    t_rid, t_txt = tgt(by_rid), tgt(by_txt)
+    sels, notes = [], []
+    if sel_rid:
+        if len(by_rid) == 1 and t_rid:
+            sels.append(sel_rid)
+        else:
+            notes.append(f"`{po['rid']}` พบ {len(by_rid)} node" + ("" if t_rid or len(by_rid) != 1 else " แต่กดไม่ได้"))
+    if len(by_txt) == 1 and t_txt:
+        sels.append(sel_txt)
     else:
-        status, why = "FOUND", "เจอ node ยอดชำระที่ไม่กำกวม และ selector resolve กลับได้ node เดียว"
-    return {"status": status, "reason": why,
-            "primary": found[0] if status == "FOUND" else None,
-            "cross_checks": found[1:] if status == "FOUND" else [],
-            "evidence": evidence}
+        notes.append(f"text ขึ้นต้น {po['text_startswith']!r} พบ {len(by_txt)} node")
+
+    if sel_rid in sels and sel_txt in sels and t_rid.idx != t_txt.idx \
+            and not _is_ancestor(nodes, t_rid, t_txt) and not _is_ancestor(nodes, t_txt, t_rid):
+        status, why = "NOT_FOUND", "resource-id กับ text ชี้ไปคนละปุ่ม — ขัดกัน"
+        sels = []
+    elif sels:
+        status = "FOUND"
+        why = "resource-id และ text ชี้ปุ่มเดียวกัน" if len(sels) == 2 else "เจอด้วย selector เดียว: " + "; ".join(notes)
+    else:
+        status, why = "NOT_FOUND", "; ".join(notes)
+    target = t_rid if sel_rid in sels else (t_txt if sels else None)
+    return {"status": status, "reason": why, "selectors": sels, "u2": [_u2_expr(s) for s in sels],
+            "target": _node_info(target) if target else None,
+            "matched_rid": [_node_info(n) for n in by_rid], "matched_text": [_node_info(n) for n in by_txt],
+            "excluded": [_node_info(n) for n in excluded]}
 
 
-def lab_prefix(L: Node) -> str:
-    """The label text without a trailing price, e.g. 'ยอดชำระทั้งหมด ฿9' -> 'ยอดชำระทั้งหมด'."""
-    m = re.match(r"^(.*?)(\s*(฿|THB|\d).*)?$", L.label, re.IGNORECASE)
-    return (m.group(1) if m else L.label).strip() or L.label
+def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int) -> dict[str, Any]:
+    """Every node (with or without text) that touches the pinned-card zone y0..y1."""
+    big = 0.6 * screen_h if screen_h else float("inf")
+    rows, containers = [], []
+    for n in nodes:
+        t, b = n.bounds[1], n.bounds[3]
+        if b <= y0 or t >= y1 or n.area == 0:
+            continue
+        inside = t >= y0 and b <= y1
+        rec = {"idx": n.idx, "depth": n.depth, "class": n.cls, "rid": n.rid, "text": n.text, "desc": n.desc,
+               "clickable": n.clickable, "long_clickable": n.long_clickable, "focusable": n.focusable,
+               "enabled": n.enabled, "bounds": n.bounds_str(), "inside": inside}
+        (containers if n.h > big else rows).append(rec)
+    with_rid = [r for r in rows if r["rid"]]
+    clickable = [r for r in rows if r["clickable"] or r["long_clickable"]]
+    labeled = [r for r in rows if r["text"] or r["desc"]]
+    if labeled:
+        verdict = "มี text/desc ในโซนการ์ด — ใช้ keyword match จาก UI tree ได้ (ตรวจกับ screenshot อีกครั้ง)"
+        plan = "B"
+    elif clickable and any(r["rid"] for r in clickable):
+        verdict = "ไม่มี text แต่มี node กดได้ที่มี resource-id — รู้ว่าการ์ดโผล่/กดได้ แต่ตรวจ keyword จาก tree ไม่ได้"
+        plan = "hybrid"
+    elif clickable:
+        verdict = "ไม่มี text/resource-id มีแต่ node กดได้ (ระบุได้แค่ด้วย bounds) — ตรวจ keyword จาก tree ไม่ได้"
+        plan = "hybrid"
+    else:
+        verdict = "ไม่มี text, resource-id ที่กดได้ หรือ node กดได้เลย — UI tree มองไม่เห็นการ์ด"
+        plan = "hybrid"
+    return {"y": [y0, y1], "screen_h": screen_h, "nodes": rows, "containers": containers,
+            "with_rid": len(with_rid), "clickable": len(clickable), "labeled": len(labeled),
+            "rids": sorted({r["rid"] for r in with_rid}), "verdict": verdict, "plan": plan}
+
+
+HYBRID_PLAN = """\
+**แผน hybrid (เสนอ)** — UI tree มองไม่เห็นข้อความบนการ์ด จึงตรวจ keyword (กฎข้อ 4) ก่อนกดการ์ดจาก tree ไม่ได้
+
+1. **วิธี C เฝ้าการ์ด**: scrcpy stream → ครอปเฉพาะโซน y={y0}-{y1} → template match กรอบการ์ด/ปุ่มบนการ์ด
+   → OCR ชื่อสินค้าในโซนนั้น (Tesseract tha+eng) → ต้องเจอคำใน `keywords` ถึงจะกด (OCR ไม่มั่นใจ = ไม่กด)
+2. **กดการ์ด** ด้วยพิกัดจากภาพ (ผ่าน adb หรือ control channel ของ scrcpy — ทำในวิธี C ไม่ใช่ใน recon){tap_note}
+3. **วิธี B ทำต่อ** ตั้งแต่หน้ารายละเอียด: uiautomator2 ตรวจชื่อสินค้าจาก UI tree อีกรอบ (keyword ต้องตรง ไม่งั้น abort)
+   → กดปุ่มซื้อ → รอ activity `{activity}` → อ่าน `total_price` → `check_order()` → dry-run หยุด / `--arm` ค่อยกด
+4. log ทั้งสองส่วนใช้ `run_id` เดียวกัน method=`hybrid_cb` เพื่อให้ bench เทียบกับ A/B/C ได้
+
+ข้อดี: ขั้นที่เสี่ยงเงิน (ปุ่มซื้อ + ราคา) ใช้ UI tree ที่แม่นกว่า OCR; ภาพใช้แค่ "เห็นการ์ด + ชื่อ" เท่านั้น
+"""
 
 
 # ---------------------------------------------------------------- report
@@ -329,6 +504,12 @@ def _short_cls(c: str) -> str:
     return c.rsplit(".", 1)[-1]
 
 
+def lab_prefix(L: Node) -> str:
+    """The label text without a trailing price, e.g. 'ยอดชำระทั้งหมด ฿9' -> 'ยอดชำระทั้งหมด'."""
+    m = re.match(r"^(.*?)(\s*(฿|THB|\d).*)?$", L.label, re.IGNORECASE)
+    return (m.group(1) if m else L.label).strip() or L.label
+
+
 def load_steps(cap_dir: Path) -> list[dict[str, Any]]:
     steps = []
     for xml_path in sorted(cap_dir.glob("*.xml")):
@@ -340,16 +521,32 @@ def load_steps(cap_dir: Path) -> list[dict[str, Any]]:
     return steps
 
 
-def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None) -> dict[str, Any]:
+def _activity_matches(meta: dict[str, Any], want: str | None) -> bool | None:
+    if not want:
+        return None
+    act = meta.get("activity") or ""
+    return want in act
+
+
+def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None,
+            known: dict[str, Any] | None = None, card_zone: tuple[int, int] | None = None,
+            card_step: str | None = None) -> dict[str, Any]:
     steps = load_steps(cap_dir)
     if not steps:
         raise SystemExit(f"no *.xml in {cap_dir}")
-    co = None
+    want_act = (known or {}).get("checkout_activity")
     if checkout_step:
         co = next((s for s in steps if s["name"] == checkout_step), None)
     else:
-        co = next((s for s in steps if "checkout" in s["name"]), None)
-    result: dict[str, Any] = {"capture_dir": str(cap_dir), "steps": []}
+        co = (next((s for s in steps if "checkout" in s["name"]), None)
+              or next((s for s in steps if _activity_matches(s["meta"], want_act)), None))
+
+    kz = (known or {}).get("card_zone") or {}
+    zone = card_zone or (tuple(kz["y"]) if kz.get("y") else None)
+    cstep_name = card_step or kz.get("step") or "02_card"
+    cstep = next((s for s in steps if s["name"] == cstep_name), None)
+
+    result: dict[str, Any] = {"capture_dir": str(cap_dir), "steps": [], "known": known}
     for s in steps:
         nodes = s["nodes"]
         result["steps"].append({
@@ -361,13 +558,21 @@ def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None
             "nodes": nodes,
         })
     result["checkout_step"] = co["name"] if co else None
-    result["checkout_total"] = find_checkout_total(co["nodes"]) if co else None
+    result["checkout_activity"] = {"want": want_act, "got": co["meta"].get("activity") if co else None,
+                                   "ok": _activity_matches(co["meta"], want_act) if co else None}
+    result["checkout_total"] = find_checkout_total(co["nodes"], known) if co else None
+    result["place_order"] = find_place_order(co["nodes"], known) if co else None
+    result["card_step"] = cstep["name"] if cstep else cstep_name
+    result["card_zone"] = (card_zone_report(cstep["nodes"], zone[0], zone[1], screen_height(cstep["nodes"], cstep["meta"]))
+                           if cstep and zone else None)
     return result
 
 
 def render_md(res: dict[str, Any], md_path: Path) -> str:
-    rel = lambda p: Path(p).resolve().relative_to(md_path.parent.resolve()).as_posix() \
-        if Path(p).resolve().is_relative_to(md_path.parent.resolve()) else str(p)
+    def rel(p):
+        p, base = Path(p).resolve(), md_path.parent.resolve()
+        return p.relative_to(base).as_posix() if p.is_relative_to(base) else str(p)
+
     L: list[str] = []
     L.append("# Recon flow (generated by `recon/analyze.py`)\n")
     L.append(f"captures: `{res['capture_dir']}`\n")
@@ -388,29 +593,77 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
         L.append(f"**จุดตัดสินใจ:** ขั้น {', '.join(bad)} อ่าน text จาก UI tree ไม่ได้/ได้น้อย → วิธี A/B ต้องใช้ "
                  "resource-id หรือ bounds แทนในขั้นนั้น หรือใช้วิธี C (ภาพ) สำหรับขั้นนั้น\n")
     else:
-        L.append("ทุกขั้นอ่าน text จาก UI tree ได้ → วิธี A/B ใช้ text/resource-id ได้\n")
+        L.append("ทุกขั้นอ่าน text จาก UI tree ได้ทั้งหน้า (ยกเว้นที่ระบุในหัวข้อการ์ดด้านล่าง)\n")
 
-    L.append("## ยอดชำระทั้งหมด (checkout total)\n")
+    # --- card zone
+    cz = res.get("card_zone")
+    L.append(f"## การ์ด pin บนไลฟ์ (`{res.get('card_step')}`)\n")
+    if cz is None:
+        L.append(f"ไม่มีไฟล์ `{res.get('card_step')}.xml` หรือไม่ได้กำหนดโซน — ข้าม\n")
+    else:
+        y0, y1 = cz["y"]
+        L.append(f"โซน y={y0}-{y1} (จอสูง {cz['screen_h']} px) — node ในโซน {len(cz['nodes'])} ตัว "
+                 f"(ไม่นับ container เต็มจอ {len(cz['containers'])} ตัว)\n")
+        L.append(f"- มี text/desc: **{cz['labeled']}** · มี resource-id: **{cz['with_rid']}** "
+                 f"· กดได้ (clickable/long-clickable): **{cz['clickable']}**")
+        if cz["rids"]:
+            L.append(f"- resource-id ที่เจอ: " + ", ".join(f"`{r}`" for r in cz["rids"]))
+        L.append(f"- ผล: {cz['verdict']}\n")
+        L.append("| idx | depth | class | resource-id | text/desc | click | long | focus | bounds | ในโซนทั้งตัว |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|")
+        for r in cz["nodes"]:
+            L.append(f"| {r['idx']} | {r['depth']} | {_short_cls(r['class'])} | `{r['rid'] or '-'}` | "
+                     f"{_md_escape(r['text'] or r['desc'], 30) or '∅'} | {'✓' if r['clickable'] else ''} | "
+                     f"{'✓' if r['long_clickable'] else ''} | {'✓' if r['focusable'] else ''} | `{r['bounds']}` | "
+                     f"{'✓' if r['inside'] else 'ทับบางส่วน'} |")
+        L.append("")
+        if cz["plan"] == "hybrid":
+            if cz["clickable"]:
+                tap_note = ("\n   (UI tree มี node กดได้ในโซน — ใช้ยืนยันได้ว่าพิกัดที่กดอยู่บน node นั้น "
+                            "แต่ห้ามใช้แทนการตรวจ keyword)")
+            else:
+                tap_note = ""
+            act = (res.get("checkout_activity") or {}).get("want") or "OrderSubmitActivity"
+            L.append(HYBRID_PLAN.format(y0=y0, y1=y1, tap_note=tap_note, activity=act))
+            L.append("**คำถามที่ต้องตัดสินใจ:** ถ้า OCR ชื่อบนการ์ดช้า/ไม่แม่น จะยอมให้กดการ์ดก่อน (แค่เปิดหน้ารายละเอียด "
+                     "ยังไม่ซื้อ) แล้วตรวจ keyword ที่หน้ารายละเอียดแทนไหม — เร็วขึ้น แต่เป็นการผ่อนกฎข้อ 4 "
+                     "จึงต้องให้ผู้ใช้ตัดสิน ค่าเริ่มต้นคือ **ไม่ยอม**\n")
+
+    # --- checkout activity
+    ca = res.get("checkout_activity") or {}
+    L.append("## ยืนยันว่าถึงหน้า checkout\n")
+    if ca.get("want"):
+        mark = "✓" if ca.get("ok") else "✗"
+        L.append(f"activity ต้องมี `{ca['want']}` — `{res.get('checkout_step')}` ได้ `{ca.get('got')}` → **{mark}**\n")
+    else:
+        L.append("ไม่มี `checkout_activity` ใน known_selectors.json\n")
+
+    # --- checkout total
+    L.append("## ยอดชำระ (checkout total)\n")
     ct = res["checkout_total"]
     if ct is None:
-        L.append("**NOT FOUND** — ไม่มีไฟล์ขั้น checkout (ชื่อที่มีคำว่า `checkout`) ใน captures\n")
+        L.append("**NOT FOUND** — ไม่มีไฟล์ขั้น checkout ใน captures\n")
     else:
         L.append(f"ขั้น: `{res['checkout_step']}` — **{ct['status']}**: {ct['reason']}\n")
         if ct["primary"]:
             p = ct["primary"]
-            L.append(f"- label: `{p['label']}` → ค่า **{p['value']}**")
+            L.append(f"- label: `{_md_escape(p['label'])}` → ค่า **{p['value']}** (source: {p['source']})")
             L.append(f"- node: {p['node']['attr']}=`{p['node']['text']}` rid=`{p['node']['rid'] or '-'}` "
                      f"class=`{_short_cls(p['node']['class'])}` bounds=`{p['node']['bounds']}`")
             for sel, u2 in zip(p["selectors"], p["u2"]):
                 L.append(f"- selector: `{json.dumps(sel, ensure_ascii=False)}`  (u2: `{u2}`)")
+            if p.get("require_label"):
+                L.append(f"- ต้องมี label คู่กัน: `{json.dumps(p['require_label'], ensure_ascii=False)}`")
             for c in ct["cross_checks"]:
-                L.append(f"- cross-check: label `{c['label']}` ก็ได้ค่า {c['value']} ตรงกัน — "
-                         f"`{json.dumps(c['selectors'][0], ensure_ascii=False)}`")
+                L.append(f"- cross-check ({c['source']}): label `{_md_escape(c['label'])}` = {c['value']} ตรงกัน")
             L.append("")
+        if ct.get("forbidden_rids"):
+            L.append("ห้ามใช้เป็นราคา: " + ", ".join(f"`{r}`" for r in ct["forbidden_rids"]) +
+                     " (ยอดรวมค่าสินค้า ≠ ยอดที่ต้องจ่าย)\n")
         L.append("หมายเหตุ: XML ไม่มีข้อมูลขีดฆ่า (strikethrough) จึงแยกราคาเต็ม/ราคาลดจากรูปแบบตัวอักษรไม่ได้ — "
-                 "ใช้ได้เฉพาะ node ที่ผูกกับ label ยอดรวมแบบไม่กำกวมเท่านั้น ถ้าไม่เจอ บอทต้อง abort (`price_unreadable`)\n")
+                 "ใช้ได้เฉพาะ node ยอดรวมที่ยืนยันแล้วเท่านั้น ถ้าไม่เจอ บอทต้อง abort (`price_unreadable`)\n")
         if ct["evidence"]:
-            L.append("<details><summary>evidence</summary>\n")
+            L.append("<details><summary>evidence (heuristic)</summary>\n")
             for ev in ct["evidence"]:
                 L.append(f"- label `{_md_escape(ev['label_text'])}` ({ev['label_attr']}, rid=`{ev['label_rid'] or '-'}`, "
                          f"`{ev['label_bounds']}`) → {ev['result']}")
@@ -418,6 +671,22 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
                     L.append(f"  - `{_md_escape(c['text'])}` rid=`{c['rid'] or '-'}` `{c['bounds']}` prices={c['prices']}")
             L.append("\n</details>\n")
 
+    # --- place order
+    po = res.get("place_order")
+    L.append("## ปุ่มสั่งซื้อ (place order) — recon ไม่กด\n")
+    if po is None:
+        L.append("ไม่มีขั้น checkout\n")
+    else:
+        L.append(f"**{po['status']}**: {po['reason']}\n")
+        for sel, u2 in zip(po["selectors"], po["u2"]):
+            L.append(f"- selector: `{json.dumps(sel, ensure_ascii=False)}`  (u2: `{u2}`)")
+        if po["target"]:
+            L.append(f"- จุดกด: rid=`{po['target']['rid'] or '-'}` bounds=`{po['target']['bounds']}`")
+        for n in po["excluded"]:
+            L.append(f"- ไม่นับเป็นปุ่ม: `{_md_escape(n['text'])}` rid=`{n['rid'] or '-'}`")
+        L.append("")
+
+    # --- per step
     for s in res["steps"]:
         L.append(f"## {s['name']}\n")
         m = s["meta"]
@@ -462,11 +731,25 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
 
 
 def selectors_json(res: dict[str, Any]) -> dict[str, Any]:
+    """Machine-readable output consumed by the bots (Task 3/4/5)."""
     ct = res["checkout_total"]
+    po = res.get("place_order")
+    cz = res.get("card_zone")
+    ca = res.get("checkout_activity") or {}
     return {
         "capture_dir": res["capture_dir"],
+        "checkout_activity": {"contains": ca.get("want"), "verified": ca.get("ok")},
         "checkout_total": (ct["primary"] if ct and ct["status"] == "FOUND" else None),
+        "checkout_total_status": (ct["status"] if ct else "NO_CHECKOUT_STEP"),
+        "checkout_total_reason": (ct["reason"] if ct else None),
         "checkout_total_cross_checks": (ct["cross_checks"] if ct and ct["status"] == "FOUND" else []),
+        "checkout_total_forbidden_rids": (ct["forbidden_rids"] if ct else []),
+        "place_order": ({"selectors": po["selectors"], "target": po["target"]}
+                        if po and po["status"] == "FOUND" else None),
+        "place_order_status": (po["status"] if po else "NO_CHECKOUT_STEP"),
+        "card_zone": ({"step": res.get("card_step"), "y": cz["y"], "screen_h": cz["screen_h"],
+                       "labeled": cz["labeled"], "with_rid": cz["with_rid"], "clickable": cz["clickable"],
+                       "rids": cz["rids"], "plan": cz["plan"]} if cz else None),
         "buy_buttons": {
             s["name"]: [{"label": n.label, "attr": n.label_attr, "rid": n.rid, "bounds": n.bounds_str(),
                          "click_bounds": t.bounds_str() if t else None, "click_rid": t.rid if t else None}
@@ -481,17 +764,26 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("capture_dir", type=Path)
     ap.add_argument("--keyword", action="append", default=[], help="product title words to locate (repeatable)")
-    ap.add_argument("--checkout-step", help="step name of the checkout screen (default: first *checkout*)")
+    ap.add_argument("--checkout-step", help="step name of the checkout screen (default: *checkout* or by activity)")
+    ap.add_argument("--known", type=Path, default=KNOWN_PATH, help="hand-confirmed selectors (default: %(default)s)")
+    ap.add_argument("--no-known", action="store_true", help="ignore known_selectors.json (heuristics only)")
+    ap.add_argument("--card-step", help="step with the pinned card (default from known_selectors.json or 02_card)")
+    ap.add_argument("--card-zone", nargs=2, type=int, metavar=("Y0", "Y1"), help="pinned-card zone in px")
     ap.add_argument("--out", type=Path, default=ROOT / "flow.md")
     args = ap.parse_args(argv)
 
-    res = analyze(args.capture_dir, args.keyword, args.checkout_step)
+    known = None if args.no_known else load_known(args.known)
+    res = analyze(args.capture_dir, args.keyword, args.checkout_step, known,
+                  tuple(args.card_zone) if args.card_zone else None, args.card_step)
     args.out.write_text(render_md(res, args.out), encoding="utf-8")
     sel_path = args.out.with_name("selectors.json")
     sel_path.write_text(json.dumps(selectors_json(res), ensure_ascii=False, indent=2), encoding="utf-8")
-    ct = res["checkout_total"]
+    ct, po, cz, ca = res["checkout_total"], res["place_order"], res["card_zone"], res["checkout_activity"]
     print(f"wrote {args.out} and {sel_path}")
-    print(f"checkout total: {ct['status'] if ct else 'NO CHECKOUT STEP'}" + (f" — {ct['reason']}" if ct else ""))
+    print(f"checkout activity: {ca['got']} -> {'OK' if ca['ok'] else 'MISMATCH' if ca['want'] else 'n/a'}")
+    print(f"checkout total:    {ct['status'] + ' — ' + ct['reason'] if ct else 'NO CHECKOUT STEP'}")
+    print(f"place order:       {po['status'] + ' — ' + po['reason'] if po else 'NO CHECKOUT STEP'}")
+    print(f"card zone:         {cz['verdict'] + ' → plan ' + cz['plan'] if cz else 'skipped'}")
     return 0
 
 
