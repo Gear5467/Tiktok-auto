@@ -19,11 +19,13 @@ brew install tesseract tesseract-lang # OCR ราคา (วิธี C) — te
 adb version && scrcpy --version && tesseract --list-langs | grep -E "tha|eng"
 ```
 
-### 3. Python
+### 3. โหลดโค้ด + Python
 ```bash
-brew install python@3.12
-cd Tiktok-auto
-python3 -m venv .venv && source .venv/bin/activate
+brew install python@3.12 git
+cd ~
+git clone -b claude/gallant-archimedes-1lp8eg https://github.com/gear5467/tiktok-auto.git Tiktok-auto
+cd ~/Tiktok-auto
+python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python -m pytest -q
 ```
