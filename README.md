@@ -66,13 +66,14 @@ python -m recon.analyze recon/captures/<โฟลเดอร์ที่ได�
 - `flow.md` มีที่อยู่จัดส่ง (เบอร์โทร mask แล้ว) — ตรวจก่อน commit
 - `recon/known_selectors.json` = selector ที่ยืนยันจาก dump จริงแล้ว (total_price, wu8, OrderSubmitActivity, โซนการ์ด)
   analyze จะตรวจซ้ำกับ dump ใหม่ทุกครั้ง ถ้าไม่ผ่านจะขึ้น NOT_FOUND — แก้ไฟล์นี้เมื่อ TikTok อัปเดตแล้ว id เปลี่ยน
-- โซนการ์ด default y=2220-2510 (px จอจริง 1260x2800) เปลี่ยนได้ด้วย `--card-zone Y0 Y1`, ไม่ใช้ known: `--no-known`
+- โซนการ์ด default y=2220-2500 (px จอจริง 1260x2800, ตัดแถบเครื่องมือ y≥2506 เสมอ) เปลี่ยนได้ด้วย `--card-zone Y0 Y1`, ไม่ใช้ known: `--no-known`
 
 ## shared/
 - `load_config(path, arm=False)` — validate config; armed เฉพาะเมื่อ CLI ส่ง `--arm`
 - `EventLogger(method)` — เขียน `logs/<method>_<run_id>.jsonl`
 - `parse_price(text)` — รองรับ ฿ / คอมมา / ทศนิยม / บาท / THB / เลขไทย; คืน `None` ถ้าอ่านไม่ได้หรือกำกวม
-- `check_detail(...)` — gate ที่หน้ารายละเอียดก่อนกด "ซื้อเลย" (keyword + ราคา)
+- `check_detail(...)` — gate ที่หน้ารายละเอียดก่อนกด "ซื้อเลย" (kill switch + จำนวนออเดอร์ + keyword, ไม่เช็กราคา)
+- `check_tap_point(...)` — gate ก่อนกดการ์ดตามพิกัด (ขนาดจอ, โซนการ์ด, ห้ามโดนปุ่ม X)
 - `check_order(cfg, price=, title=, orders_done=, killed=)` — gate กฎ 5 ข้อก่อนกดสั่งซื้อ
 
 ## ⚠️ ความเสี่ยง

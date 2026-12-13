@@ -37,7 +37,10 @@ def test_known_file_has_real_ids():
     assert ID("desc") in KNOWN["forbidden_total"]["rids"]
     assert KNOWN["place_order"]["rid"] == ID("wu8")
     assert KNOWN["checkout_activity"] == "OrderSubmitActivity"
-    assert KNOWN["card_zone"]["y"] == [2220, 2510]
+    assert KNOWN["card_zone"]["y"] == [2220, 2500]
+    assert KNOWN["card_zone"]["toolbar_y_min"] == 2506
+    assert KNOWN["card_zone"]["detector"] == {**KNOWN["card_zone"]["detector"], "rid": ID("j8y"), "tap": False}
+    assert (KNOWN["card_zone"]["tap_point"]["x"], KNOWN["card_zone"]["tap_point"]["y"]) == (180, 2360)
     assert KNOWN["card_zone"]["screen"] == [1260, 2800]
     assert {ID("text"), ID("fbx"), ID("pwo")} <= set(KNOWN["card_zone"]["exclude_rids"])
     assert KNOWN["card_tap_policy"]["tap_card_without_keyword"] is True
@@ -232,7 +235,7 @@ def test_end_to_end_with_known(tmp_path):
     assert sel["checkout_activity"] == {"contains": "OrderSubmitActivity", "verified": True}
     assert sel["place_order"]["target"]["rid"] == ID("wu8")
     assert sel["card_zone"]["plan"] == "tap_then_verify"
-    assert sel["card_zone"]["y"] == [2220, 2510] and sel["card_zone"]["chat_excluded"] == 3
+    assert sel["card_zone"]["y"] == [2220, 2500] and sel["card_zone"]["chat_excluded"] == 3
     assert sel["card_tap_policy"]["on_reject"] == "back_to_live"
     assert "สรุปคำสั่งซื้อ" not in [b["label"] for b in sel["buy_buttons"]["04_order"]]
 
@@ -342,11 +345,11 @@ def test_end_to_end_card_presence(tmp_path):
     (cap / "02b_no_card.json").write_text(meta, encoding="utf-8")
     res = analyze(cap, [], known=KNOWN)
     md = render_md(res, tmp_path / "flow.md")
-    assert "ตรวจว่าการ์ดโผล่" in md and "หายจาก dump" in md
+    assert "ตรวจว่าการ์ดโผล่" in md
     sel = selectors_json(res)
-    assert sel["card_presence"]["status"] == "FOUND"
-    assert sel["card_presence"]["selector"]["value"] == ID("ecy")
-    assert sel["card_presence"]["tap_bounds"] == "[28,2225][1232,2505]"
+    # known detector j8y is missing from this fixture -> NOT_FOUND, never falls back to the auto pick (ecy)
+    assert res["card_presence"]["status"] == "FOUND"
+    assert sel["card_presence"]["status"] == "NOT_FOUND" and sel["card_presence"]["selector"] is None
 
 
 def test_missing_no_card_step_is_no_data(tmp_path):
@@ -372,3 +375,97 @@ def test_detector_min_area_rejects_small_node_with_same_rid():
     sel = r["chosen"]["selector"]
     tiny = node(rid=ID("ecy"), click=True, b=(28, 2225, 128, 2325))
     assert resolve(sel, parse_xml(dump(tiny))) == []
+
+
+# ------------------------------------------------ known detector j8y + coordinate tap
+
+J8Y = node(rid=ID("j8y"), cls="android.widget.FrameLayout", b=(20, 2230, 1240, 2495))
+TOOLBAR = node(rid=ID("ttlive_toolbar_default"), cls="android.widget.LinearLayout", b=(0, 2506, 1260, 2674), kids=(
+    node(rid=ID("is7"), cls="android.widget.ImageView", click=True, b=(20, 2520, 400, 2660)) +
+    node(rid=ID("cs8"), cls="android.widget.ImageView", click=True, b=(420, 2520, 800, 2660))))
+META = json.dumps({"package": PKG, "activity": ".LiveActivity", "display": {"width": 1260, "height": 2800}})
+
+
+def run_detector(tmp_path, card_parts, nocard_parts, known=KNOWN, meta=META):
+    cap = tmp_path / "run"
+    cap.mkdir(exist_ok=True)
+    for name, parts in (("02_card", card_parts), ("02b_no_card", nocard_parts)):
+        (cap / f"{name}.xml").write_text(dump(*parts), encoding="utf-8")
+        (cap / f"{name}.json").write_text(meta, encoding="utf-8")
+    res = analyze(cap, [], known=known)
+    return res, selectors_json(res), render_md(res, tmp_path / "flow.md")
+
+
+def test_j8y_detector_found_and_never_tapped(tmp_path):
+    res, sel, md = run_detector(tmp_path, [LIVE_BG, J8Y, CHAT, TOOLBAR], [LIVE_BG, CHAT, TOOLBAR])
+    cd = res["card_detector"]
+    assert cd["status"] == "FOUND", cd["reason"]
+    assert cd["detector_in_card"][0]["bounds"] == "[20,2230][1240,2495]" and cd["detector_in_no_card"] == []
+    cp = sel["card_presence"]
+    assert cp["source"] == "known" and cp["selector"]["value"] == ID("j8y")
+    assert cp["detector_tap"] is False
+    assert cp["tap_point"] == {"x": 180, "y": 2360, "screen": [1260, 2800]}
+    assert cp["no_tap_rects"] == [[900, 2220, 1260, 2330]]
+    assert "ห้ามกดที่ node นี้" in md and "(180, 2360)" in md
+
+
+def test_toolbar_is_always_excluded(tmp_path):
+    res, sel, _ = run_detector(tmp_path, [LIVE_BG, J8Y, TOOLBAR], [LIVE_BG, TOOLBAR])
+    toolbar_rids = {ID("is7"), ID("cs8"), ID("ttlive_toolbar_default")}
+    assert not toolbar_rids & {c["rid"] for c in res["card_presence"]["candidates"]}
+    assert not toolbar_rids & {r["rid"] for r in res["card_zone"]["nodes"]}
+    # even with a zone overridden to overlap the toolbar
+    z = card_zone_report(parse_xml(dump(TOOLBAR)), 2220, 2700, 2800, CHAT_RIDS, toolbar_y_min=2506)
+    assert z["nodes"] == [] and z["toolbar_excluded"] == 3
+
+
+def test_j8y_in_toolbar_is_rejected(tmp_path):
+    low = node(rid=ID("j8y"), b=(20, 2510, 1240, 2600))
+    res, sel, _ = run_detector(tmp_path, [low], [])
+    assert res["card_detector"]["status"] == "NOT_FOUND"
+    assert sel["card_presence"]["selector"] is None
+
+
+def test_j8y_still_present_without_card_is_rejected(tmp_path):
+    res, sel, _ = run_detector(tmp_path, [J8Y], [J8Y])
+    assert res["card_detector"]["status"] == "NOT_FOUND" and "ยังอยู่" in res["card_detector"]["reason"]
+
+
+def test_j8y_hidden_without_card_is_ok(tmp_path):
+    hidden = node(rid=ID("j8y"), b=(20, 2230, 1240, 2495), extra='visible-to-user="false"')
+    res, _, _ = run_detector(tmp_path, [J8Y], [hidden])
+    assert res["card_detector"]["status"] == "FOUND"
+
+
+def test_j8y_missing_with_card_is_rejected(tmp_path):
+    res, _, _ = run_detector(tmp_path, [LIVE_BG], [LIVE_BG])
+    assert res["card_detector"]["status"] == "NOT_FOUND"
+
+
+def test_tap_point_in_close_button_is_rejected(tmp_path):
+    bad = json.loads(json.dumps(KNOWN))
+    bad["card_zone"]["tap_point"] = {"x": 1200, "y": 2260}
+    res, sel, _ = run_detector(tmp_path, [J8Y], [], known=bad)
+    assert res["card_detector"]["status"] == "NOT_FOUND" and "no_tap_zone" in res["card_detector"]["reason"]
+    assert sel["card_presence"]["tap_point"] is None
+
+
+def test_tap_point_rejected_on_other_resolution(tmp_path):
+    meta = json.dumps({"package": PKG, "display": {"width": 1080, "height": 2400}})
+    res, _, _ = run_detector(tmp_path, [J8Y], [], meta=meta)
+    assert res["card_detector"]["status"] == "NOT_FOUND" and "screen_mismatch" in res["card_detector"]["reason"]
+
+
+def test_chat_under_tap_point_is_warned(tmp_path):
+    chat = node(rid=ID("pwo"), b=(0, 2300, 900, 2450), kids=node(rid=ID("text"), text="hi", b=(20, 2340, 880, 2400)))
+    res, _, md = run_detector(tmp_path, [J8Y, chat], [chat])
+    assert res["card_detector"]["tap"]["chat_under_point"] == 2
+    assert "กดโดนคอมเมนต์" in md
+
+
+def test_plan_text_has_no_detail_price_check(tmp_path):
+    _, _, md = run_detector(tmp_path, [LIVE_BG, J8Y], [LIVE_BG])
+    plan = md[md.index("แผนที่เลือกแล้ว"):md.index("## ", md.index("แผนที่เลือกแล้ว"))]
+    detail = plan[plan.index("หน้ารายละเอียด"):plan.index("**checkout**")]
+    assert "ไม่เช็กราคา" in detail and "max_price" not in detail
+    assert "total_price" in plan[plan.index("**checkout**"):]

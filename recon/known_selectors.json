@@ -26,11 +26,11 @@
     ]
   },
   "card_zone": {
-    "_comment": "Real screen is 1260x2800 px. Earlier y=2045-2305 was measured on a downscaled screenshot (wrong). Chat comments overlap the zone: nodes with these rids (and their children) are not card text.",
+    "_comment": "Real screen is 1260x2800 px. Card zone y=2220-2500; the live bottom toolbar (is7, cs8, ttlive_toolbar_default) starts at y=2506 and is always excluded. Chat rids (text, fbx, pwo) and their children are not card nodes.",
     "step": "02_card",
     "y": [
       2220,
-      2510
+      2500
     ],
     "screen": [
       1260,
@@ -41,12 +41,35 @@
       "com.ss.android.ugc.trill:id/fbx",
       "com.ss.android.ugc.trill:id/pwo"
     ],
-    "no_card_step": "02b_no_card"
+    "no_card_step": "02b_no_card",
+    "toolbar_y_min": 2506,
+    "detector": {
+      "_comment": "id/j8y exists only while a card is pinned. Used ONLY to detect the card — never tap it.",
+      "rid": "com.ss.android.ugc.trill:id/j8y",
+      "tap": false
+    },
+    "tap_point": {
+      "_comment": "The card has no clickable node: tap the centre of the product image on the card's left side.",
+      "x": 180,
+      "y": 2360
+    },
+    "no_tap_rects": [
+      {
+        "name": "card_close_x",
+        "rect": [
+          900,
+          2220,
+          1260,
+          2330
+        ],
+        "_comment": "approximate top-right corner of the card (X close button) — confirm against 02_card.png"
+      }
+    ]
   },
   "card_tap_policy": {
-    "_comment": "User decision 2026-12-13: the card has no text in the UI tree, so tapping the card (opens the detail page only, buys nothing) is allowed WITHOUT a keyword check. Before tapping ซื้อเลย the detail page must pass check_detail() (keyword + max_price); checkout must pass check_order(). On failure press back to the live and keep watching.",
+    "_comment": "User decisions 2026-12-13: tap the card WITHOUT a keyword check (card has no text). Detail page: check_detail() = kill switch + max_orders + keyword only (no price: the page splits the sale price into '฿' '318' '.36' and the crossed-out '฿699.00' is one node). Checkout: check_order() with id/total_price. On reject press back to the live and keep watching.",
     "tap_card_without_keyword": true,
     "on_reject": "back_to_live",
-    "card_detector": "method B: a clickable resource-id node inside the card zone that is absent when no card is pinned (validated by analyze: 02_card vs 02b_no_card). No hybrid / method C for the card."
+    "card_detector": "method B: id/j8y present inside the card zone (validated 02_card vs 02b_no_card); tap by coordinate tap_point, never on j8y, never in no_tap_rects."
   }
 }

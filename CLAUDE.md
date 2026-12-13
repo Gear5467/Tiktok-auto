@@ -11,14 +11,15 @@
 3. **Max orders = 1** — สั่งสำเร็จ 1 ครั้งแล้วหยุดตัวเองทันที (config loader reject ค่าอื่น)
 4. **Keyword match** — ชื่อสินค้าต้องมีคำใน `keywords` ก่อนกด "ซื้อเลย" และก่อนกดสั่งซื้อ
    (ข้อยกเว้นที่ผู้ใช้อนุมัติ 2026-12-13: การ์ด pin ไม่มี text ใน UI tree จึง**กดการ์ดได้โดยยังไม่เช็ก keyword**
-   เพราะแค่เปิดหน้ารายละเอียด — keyword + ราคาถูกบังคับที่หน้ารายละเอียดด้วย `check_detail()` แทน)
+   เพราะแค่เปิดหน้ารายละเอียด — keyword ถูกบังคับที่หน้ารายละเอียดด้วย `check_detail()` และซ้ำที่ checkout)
 5. **Kill switch** — `q` บนคอม หรือ volume down บนมือถือ หยุดทันที
 
 ทุก action เขียน log JSONL (timestamp ms) และ screenshot ตอนตัดสินใจกดสั่งซื้อ
 
 ### ข้อบังคับสำหรับโค้ด
-- Flow: กดการ์ด → หน้ารายละเอียด **ต้อง** ผ่าน `shared.safety.check_detail()` (keyword + ราคา ≤ max_price) ก่อนกด "ซื้อเลย"
-  → checkout **ต้อง** ผ่าน `shared.safety.check_order()` ก่อนกดสั่งซื้อสุดท้าย กดเฉพาะเมื่อ `.ok is True`
+- Flow: กดการ์ด (ตามพิกัด ผ่าน `check_tap_point()`) → หน้ารายละเอียด **ต้อง** ผ่าน `shared.safety.check_detail()`
+  (kill switch + จำนวนออเดอร์ + keyword — **ไม่เช็กราคา**) ก่อนกด "ซื้อเลย"
+  → checkout **ต้อง** ผ่าน `shared.safety.check_order()` (ราคาจาก `id/total_price`) ก่อนกดสั่งซื้อ กดเฉพาะเมื่อ `.ok is True`
 - ไม่ผ่านที่หน้ารายละเอียดหรือ checkout (keyword/ราคา) → กด back กลับไลฟ์แล้วเฝ้าต่อ (log `detail_rejected`/`aborted` + `back`)
   ยกเว้น `kill_switch` / `max_orders_reached` → หยุดบอท
   (วิธี A เป็น JS ต้อง port logic เดียวกันและมี test เทียบผล)
@@ -37,19 +38,22 @@
   `wu8` เป็น id ที่ถูก obfuscate จะเปลี่ยนเมื่อ TikTok อัปเดต → ทำ recon ใหม่ทุกครั้งก่อนไลฟ์
 - ถึงหน้า checkout แล้ว = activity มีคำว่า `OrderSubmitActivity` (ใช้เป็นเงื่อนไขก่อนอ่านราคา/กดสั่งซื้อ)
 - จอจริง vivo 1260x2800 px (พิกัดทั้งหมดเป็น px จอจริง ห้ามวัดจากภาพที่ถูกย่อ)
-- การ์ด pin บนไลฟ์: โซน y=2220-2510 **ไม่มี text ใน UI tree** → กดการ์ดได้โดยไม่เช็ก keyword (ดูกฎข้อ 4)
-- ตรวจว่าการ์ดโผล่ = วิธี B ใช้ `recon/selectors.json` → `card_presence.selector` (`resourceId_in_zone`) เท่านั้น
-  ไม่ใช้ hybrid/วิธี C สำหรับการ์ด selector นี้ต้องผ่านการเทียบ `02_card` vs `02b_no_card` (มีการ์ด=เจอ, ไม่มี=ไม่เจอ)
-  ถ้า `card_presence.selector` เป็น `null` ห้ามเดา id เอง — ให้ถามผู้ใช้/ดูวิธีตรวจอื่นใน flow.md
-- node ตรวจการ์ดคือจุดกดด้วย จึงต้องเป็นตัวการ์ด (≥25% ของโซน, `min_area`) **ห้ามใช้/ห้ามกดปุ่ม X ปิดการ์ด**
+- การ์ด pin บนไลฟ์: โซน y=2220-2500 **ไม่มี text และไม่มี node ให้กด** → กดการ์ดได้โดยไม่เช็ก keyword (ดูกฎข้อ 4)
+- แถบเครื่องมือล่างของไลฟ์ (`is7`, `cs8`, `ttlive_toolbar_default`) เริ่ม y=2506 → ตัด node ที่ y≥2506 ออกเสมอ
+- ตรวจว่าการ์ดโผล่ = วิธี B ใช้ `recon/selectors.json` → `card_presence.selector` = `id/j8y` ในโซน (`resourceId_in_zone`)
+  ไม่ใช้ hybrid/วิธี C สำหรับการ์ด ต้องผ่านการเทียบ `02_card` vs `02b_no_card` (มีการ์ด=เจอ, ไม่มี=ไม่เจอ)
+  ถ้า `card_presence.selector` เป็น `null` ห้ามเดา id เอง — ให้ถามผู้ใช้/ดู flow.md
+- **ห้ามกดที่ `j8y`** (เป็นตัวตรวจเท่านั้น) — กดการ์ดตามพิกัด `card_presence.tap_point` (x=180, y=2360 = กลางรูปสินค้า
+  ฝั่งซ้าย บนจอ 1260x2800) ต้องผ่าน `check_tap_point()` ก่อนกดทุกครั้ง (จอต้องเป็นขนาดเดียวกับ recon)
+- **ห้ามกดใน `no_tap_rects`** (มุมขวาบนของการ์ด = ปุ่ม X ปิดการ์ด, rect ประมาณ [900,2220,1260,2330])
 - คอมเมนต์แชท (`id/text`, `id/fbx`, `id/pwo` และลูกของมัน) ทับโซนการ์ด → ห้ามนับเป็นข้อความ/ปุ่มของการ์ด
   (ไม่งั้นคอมเมนต์ "ไอแพดยังมีไหม" จะถูกเข้าใจว่าเป็นการ์ด iPad)
-- ราคาบนหน้ารายละเอียดมักมีราคาเต็มขีดฆ่าคู่ราคาลด → ต้องมี selector ราคาที่ยืนยันจาก dump จริง (`03_detail`) ก่อน
-  ยังไม่มี = `check_detail()` ได้ `price_unreadable` → back เสมอ ห้ามเดา
+- **ห้ามอ่านราคาจากหน้ารายละเอียด** (ผู้ใช้ตัดสิน 2026-12-13): ราคาลดแยกเป็น 3 node "฿" "318" ".36" ส่วนราคาเต็มขีดฆ่า
+  "฿699.00" เป็น node เดียว อ่านแล้วได้ราคาผิด → กฎข้อ 2 (ราคา) บังคับที่ checkout ด้วย `id/total_price` เท่านั้น
 - `recon/captures/` (screenshot มีที่อยู่/เบอร์) ถูก gitignore — ห้าม commit
 
 ### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
-- port `shared/safety.py` (`checkDetail`, `checkOrder`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
+- port `shared/safety.py` (`checkDetail`, `checkOrder`, `checkTapPoint`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
   `hasCurrency`) เป็น JS ใน `method_a_autojs/` ให้พฤติกรรมเหมือนกันทุกจุด (รวม NFKC, เลขไทย, กำกวม → null)
 - ใช้ test case ชุดเดียวกับ Python: `tests/cases/price_cases.json` และ `tests/cases/safety_cases.json`
   (JS test อ่านไฟล์ JSON นี้โดยตรง รันด้วย Node บน Mac) ห้าม copy case ไปเขียนแยก
