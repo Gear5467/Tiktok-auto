@@ -26,6 +26,7 @@ class Config:
     max_orders: int = 1
     poll_interval_ms: int = 50
     step_timeout_ms: int = 3000
+    retap_cooldown_ms: int = 3000
     extra: dict[str, Any] = field(default_factory=dict)
 
     def with_arm(self, arm: bool) -> "Config":
@@ -33,7 +34,7 @@ class Config:
         return replace(self, armed=bool(arm))
 
 
-_KNOWN = {"keywords", "max_price", "armed", "max_orders", "poll_interval_ms", "step_timeout_ms"}
+_KNOWN = {"keywords", "max_price", "armed", "max_orders", "poll_interval_ms", "step_timeout_ms", "retap_cooldown_ms"}
 
 
 def _validate(raw: dict[str, Any]) -> Config:
@@ -75,6 +76,7 @@ def _validate(raw: dict[str, Any]) -> Config:
         max_orders=1,
         poll_interval_ms=_pos_int("poll_interval_ms"),
         step_timeout_ms=_pos_int("step_timeout_ms"),
+        retap_cooldown_ms=_pos_int("retap_cooldown_ms"),
         extra={k: v for k, v in raw.items() if k not in _KNOWN},
     )
 

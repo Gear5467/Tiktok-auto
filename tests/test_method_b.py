@@ -1,0 +1,411 @@
+"""Method B flow against a scripted fake phone.
+
+The fake screens are synthetic XML dumps. selectors.json is produced by running the real
+recon.analyze on those same screens, so recon and bot are tested together end to end.
+"""
+import json
+import threading
+
+import pytest
+
+from method_b_u2.device import Elem, filter_elems
+from method_b_u2.flow import Sniper
+from method_b_u2.killswitch import is_volume_down
+from method_b_u2.selectors import SelectorError, parse_selectors
+from recon.analyze import analyze, load_known, parse_xml, resolve, selectors_json
+from shared.config import Config
+from shared.logger import EventLogger, read_events
+from tests.test_recon_analyze import PKG, dump, node
+
+KNOWN = load_known()
+ID = lambda s: f"{PKG}:id/{s}"  # noqa: E731
+LIVE_ACT, DETAIL_ACT, CO_ACT = ".LiveActivity", ".ProductDetailActivity", "x.OrderSubmitActivity"
+
+BG = node(cls="android.widget.FrameLayout", b=(0, 0, 1260, 2800))
+J8Y = node(rid=ID("j8y"), cls="android.widget.FrameLayout", b=(0, 2224, 1224, 2506))
+CHAT = node(rid=ID("pwo"), b=(0, 1700, 900, 2200), kids=node(rid=ID("text"), text="ไอแพดยังมีไหม", b=(20, 1800, 880, 1850)))
+TOOLBAR = node(rid=ID("ttlive_toolbar_default"), b=(0, 2506, 1260, 2674),
+               kids=node(rid=ID("is7"), click=True, b=(20, 2520, 400, 2660)))
+
+
+def detail_nodes(title):
+    return [node(text=title, rid=ID("title"), b=(40, 900, 1220, 1000)),
+            node(text="฿", b=(40, 800, 70, 860)), node(text="318", b=(70, 800, 160, 860)),
+            node(text="฿699.00", b=(240, 810, 420, 860)),
+            node(click=True, rid=ID("buy"), b=(640, 2650, 1240, 2780), kids=node(text="ซื้อเลย", b=(800, 2690, 1000, 2740)))]
+
+
+def sheet_nodes(chips, selected=None):
+    out = []
+    for i, (label, en) in enumerate(chips):
+        x = 40 + i * 220
+        sel = "true" if selected == i else "false"
+        out.append(node(click=True, rid=ID("chip"), b=(x, 1780, x + 200, 1860),
+                        extra=f'enabled="{str(en).lower()}" selected="{sel}"',
+                        kids=node(text=label, b=(x + 10, 1790, x + 190, 1850))))
+    out.append(node(click=True, rid=ID("sheet_confirm"), b=(40, 2650, 1220, 2780),
+                    kids=node(text="ยืนยัน", b=(500, 2690, 760, 2740))))
+    return out
+
+
+def checkout_nodes(total="฿9", title="Apple iPad 10.9 Wi-Fi", label="ยอดรวม (1 รายการ)"):
+    return [node(text="สรุปคำสั่งซื้อ", b=(40, 120, 500, 180)),
+            node(text=title, rid=ID("co_title"), b=(200, 300, 900, 360)),
+            node(text="ยอดรวมค่าสินค้า", rid=ID("desc"), b=(40, 1500, 500, 1550)), node(text="฿699", b=(800, 1500, 1040, 1550)),
+            node(text=label, rid=ID("total_title"), b=(40, 2600, 500, 2660)),
+            node(text=total, rid=ID("total_price"), b=(600, 2605, 880, 2655)),
+            node(click=True, rid=ID("wu8"), b=(900, 2580, 1240, 2700), kids=node(text="สั่งซื้อ", b=(920, 2600, 1040, 2660)))]
+
+
+# ---------------------------------------------------------------- selectors from the real analyzer
+
+@pytest.fixture(scope="module")
+def selectors(tmp_path_factory):
+    cap = tmp_path_factory.mktemp("cap")
+    meta = lambda act: json.dumps({"package": PKG, "activity": act, "display": {"width": 1260, "height": 2800}})  # noqa: E731
+    files = {
+        "02_card": ([BG, J8Y, CHAT, TOOLBAR], LIVE_ACT),
+        "02b_no_card": ([BG, CHAT, TOOLBAR], LIVE_ACT),
+        "03_detail": (detail_nodes("Recon Product iPad Air"), DETAIL_ACT),
+        "03b_variant": (detail_nodes("Recon Product iPad Air") + sheet_nodes([("Blue", True), ("Silver", True)]), DETAIL_ACT),
+        "04_checkout": (checkout_nodes(title="Recon Product iPad Air"), CO_ACT),
+    }
+    for name, (parts, act) in files.items():
+        (cap / f"{name}.xml").write_text(dump(*parts), encoding="utf-8")
+        (cap / f"{name}.json").write_text(meta(act), encoding="utf-8")
+    raw = selectors_json(analyze(cap, ["iPad"], known=KNOWN))
+    return raw
+
+
+@pytest.fixture
+def sel(selectors):
+    return parse_selectors(selectors)
+
+
+# ---------------------------------------------------------------- fake phone
+
+class PlaceOrderTapped(AssertionError):
+    pass
+
+
+class FakePhone:
+    def __init__(self, title="Apple iPad 10.9 Wi-Fi", total="฿9", co_title=None, label="ยอดรวม (1 รายการ)",
+                 chips=(("Blue", True), ("Silver", True)), preselected=None, variant=True,
+                 card_after=3, card_until=None, screen=(1260, 2800), on_tap=None):
+        self.title, self.total, self.label = title, total, label
+        self.co_title = co_title if co_title is not None else title
+        self.chips, self.selected, self.variant = list(chips), preselected, variant
+        self.card_after, self.card_until = card_after, card_until
+        self.screen = screen
+        self.on_tap = on_tap
+        self.stack = ["live"]
+        self.polls = 0
+        self.taps, self.clicks, self.backs = [], [], 0
+
+    def __getattr__(self, name):
+        raise AssertionError(f"bot called device.{name}() — not allowed")
+
+    # what is on screen
+    def card_visible(self):
+        return self.polls >= self.card_after and (self.card_until is None or self.polls < self.card_until)
+
+    def nodes(self):
+        top = self.stack[-1]
+        if top == "live":
+            parts = [BG, CHAT, TOOLBAR] + ([J8Y] if self.card_visible() else [])
+        elif top == "detail":
+            parts = detail_nodes(self.title)
+        elif top == "variant":
+            parts = detail_nodes(self.title) + sheet_nodes(self.chips, self.selected)
+        else:
+            parts = checkout_nodes(self.total, self.co_title, self.label)
+        return parse_xml(dump(*parts))
+
+    # Device protocol
+    def find(self, sel):
+        if sel.get("value") == ID("j8y"):
+            self.polls += 1
+        ns = resolve(sel, self.nodes())
+        es = [Elem(text=n.text, bounds=n.bounds, rid=n.rid, enabled=n.enabled, selected=n.selected,
+                   clickable=n.clickable) for n in ns]
+        return filter_elems(sel, es)
+
+    def tap(self, x, y):
+        self.taps.append((x, y))
+        if self.on_tap:
+            self.on_tap(self)
+        if self.stack[-1] == "live" and self.card_visible():
+            self.stack.append("detail")
+
+    def click(self, e):
+        """Like a real tap: act on the innermost clickable node under the element's centre."""
+        x, y = e.center
+        hit = [n for n in self.nodes() if n.clickable and n.bounds[0] <= x < n.bounds[2] and n.bounds[1] <= y < n.bounds[3]]
+        target = min(hit, key=lambda n: n.area) if hit else None
+        rid = target.rid if target else ""
+        self.clicks.append((self.stack[-1], rid, e.text))
+        if rid == ID("wu8"):
+            raise PlaceOrderTapped("bot tapped the place-order button")
+        top = self.stack[-1]
+        if top == "detail" and rid == ID("buy"):
+            self.stack.append("variant" if self.variant else "checkout")
+        elif top == "variant" and rid == ID("chip"):
+            self.selected = next(i for i in range(len(self.chips)) if 40 + i * 220 == target.bounds[0])
+        elif top == "variant" and rid == ID("sheet_confirm"):
+            self.stack[-1] = "checkout"
+
+    def back(self):
+        self.backs += 1
+        assert self.stack[-1] != "live", "pressed back on the live (would leave the live)"
+        self.stack.pop()
+
+    def activity(self):
+        return {"live": LIVE_ACT, "detail": DETAIL_ACT, "variant": DETAIL_ACT, "checkout": CO_ACT}[self.stack[-1]]
+
+    def screen_size(self):
+        return self.screen
+
+    def screenshot(self, path):
+        open(path, "wb").write(b"png")
+
+
+def cfg(**kw):
+    base = dict(keywords=("iPad", "ไอแพด"), max_price=100, poll_interval_ms=1, step_timeout_ms=300,
+                retap_cooldown_ms=30)
+    base.update(kw)
+    return Config(**base)
+
+
+def run(tmp_path, sel, phone, kill=None, **kw):
+    kw.setdefault("max_attempts", 5)   # a regression must fail, not hang the suite
+    log = EventLogger("method_b", log_dir=tmp_path, run_id="t")
+    result = Sniper(cfg(**kw.pop("cfg", {})), sel, phone, log, kill or threading.Event(), **kw).run()
+    log.close()
+    evs = read_events(log.path)
+    return result, evs, [e["event"] for e in evs]
+
+
+# ---------------------------------------------------------------- tests
+
+def test_selectors_from_recon_are_complete(selectors):
+    s = parse_selectors(selectors)
+    assert s.card.detector["value"] == ID("j8y") and (s.card.tap_x, s.card.tap_y) == (180, 2360)
+    assert s.detail_title == {"by": "resourceId", "value": ID("title")}
+    assert s.total.value == {"by": "resourceId", "value": ID("total_price")}
+    assert s.variant is not None and s.variant.groups[0]["value"] == ID("chip")
+    assert "place_order" not in s.__dataclass_fields__           # bot never even loads it
+
+
+def test_happy_path_dry_run_stops_at_checkout(tmp_path, sel):
+    phone = FakePhone()
+    result, evs, names = run(tmp_path, sel, phone)
+    assert result == "dry_run"
+    assert names == ["run_start", "card_seen", "tap_card", "detail_seen", "tap_buy", "info", "info", "info",
+                     "checkout_seen", "price_read", "screenshot", "aborted", "run_end"]
+    assert phone.taps == [(180, 2360)]
+    assert [c[1] for c in phone.clicks] == [ID("buy"), ID("chip"), ID("sheet_confirm")]
+    price = next(e for e in evs if e["event"] == "price_read")["detail"]
+    assert price["price"] == 9.0
+    assert next(e for e in evs if e["event"] == "aborted")["detail"]["reason"] == "dry_run"
+    assert evs[-1]["detail"]["orders_done"] == 0
+    assert all(isinstance(e["ts_ms"], int) for e in evs)
+    assert (tmp_path / "method_b_t" / "decision_001.png").exists()
+
+
+def test_no_variant_sheet_goes_straight_to_checkout(tmp_path, sel):
+    result, _, names = run(tmp_path, sel, FakePhone(variant=False))
+    assert result == "dry_run" and "info" not in names[:-1]
+
+
+def test_detail_keyword_mismatch_backs_and_keeps_watching(tmp_path, sel):
+    phone = FakePhone(title="AirPods Pro 2", card_after=2, card_until=None)
+    result, evs, names = run(tmp_path, sel, phone, max_attempts=2)
+    assert result == "max_attempts"
+    assert names.count("detail_rejected") == 2 and names.count("back") == 2
+    assert "tap_buy" not in names and phone.stack == ["live"]
+    assert next(e for e in evs if e["event"] == "detail_rejected")["detail"]["reason"] == "keyword_mismatch"
+
+
+def test_rejected_card_not_retapped_before_cooldown(tmp_path, sel):
+    phone = FakePhone(title="AirPods Pro 2")
+    _, evs, _ = run(tmp_path, sel, phone, max_attempts=2, cfg={"retap_cooldown_ms": 80})
+    taps = [e["ts_ms"] for e in evs if e["event"] == "tap_card"]
+    backs = [e["ts_ms"] for e in evs if e["event"] == "back"]
+    assert len(taps) == 2 and taps[1] - backs[0] >= 80
+
+
+def test_card_disappearing_rearms_immediately(tmp_path, sel):
+    phone = FakePhone(title="AirPods Pro 2", card_after=2)
+    seen = []
+
+    def hide_then_show(p):           # after the first tap the card goes away, then a new one comes
+        seen.append(p.polls)
+        p.card_after, p.card_until = p.polls + 6, None
+    phone.on_tap = hide_then_show
+    result, _, names = run(tmp_path, sel, phone, max_attempts=2, cfg={"retap_cooldown_ms": 100000})
+    assert result == "max_attempts" and names.count("tap_card") == 2
+
+
+@pytest.mark.parametrize("total,reason", [
+    ("฿35,900", "price_over_ceiling"),
+    ("฿100.01", "price_over_ceiling"),
+    ("฿35,900 ฿9", "price_unreadable"),
+    ("9", "price_unreadable"),
+    ("", "price_unreadable"),
+])
+def test_checkout_price_rejections_never_tap_order(tmp_path, sel, total, reason):
+    phone = FakePhone(total=total)
+    result, evs, names = run(tmp_path, sel, phone, max_attempts=1)
+    ab = [e["detail"]["reason"] for e in evs if e["event"] == "aborted"]
+    assert any(r.startswith(reason) for r in ab), ab
+    assert result == "max_attempts" and phone.stack == ["live"]
+    assert "screenshot" in names
+
+
+def test_subtotal_label_in_total_title_is_unreadable(tmp_path, sel):
+    phone = FakePhone(label="ยอดรวมค่าสินค้า")
+    _, evs, _ = run(tmp_path, sel, phone, max_attempts=1)
+    pr = next(e for e in evs if e["event"] == "price_read")["detail"]
+    assert pr["price"] is None and pr["raw"].startswith("label_mismatch")
+
+
+def test_checkout_title_mismatch_rejected(tmp_path, sel):
+    phone = FakePhone(co_title="AirPods Pro 2")
+    _, evs, _ = run(tmp_path, sel, phone, max_attempts=1)
+    assert any(e["detail"].get("reason") == "keyword_mismatch" for e in evs if e["event"] == "aborted")
+
+
+def test_variant_skips_disabled_and_out_of_stock(tmp_path, sel):
+    phone = FakePhone(chips=(("Blue", False), ("Gold หมด", True), ("Silver", True)))
+    result, evs, _ = run(tmp_path, sel, phone)
+    assert result == "dry_run"
+    opt = next(e for e in evs if e["detail"].get("what") == "variant_option")["detail"]
+    assert opt["text"] == "Silver"
+    assert phone.selected == 2
+
+
+def test_variant_keeps_preselected_option(tmp_path, sel):
+    phone = FakePhone(preselected=1)
+    result, _, _ = run(tmp_path, sel, phone)
+    assert result == "dry_run"
+    assert [c[1] for c in phone.clicks] == [ID("buy"), ID("sheet_confirm")]   # no chip tapped
+    assert phone.selected == 1
+
+
+def test_variant_all_unavailable_backs_out(tmp_path, sel):
+    phone = FakePhone(chips=(("Blue", False), ("Gold หมด", True)))
+    result, evs, _ = run(tmp_path, sel, phone, max_attempts=1)
+    assert any(e["detail"].get("reason", "").startswith("variant_group_0_unavailable") for e in evs)
+    assert phone.stack == ["live"] and result == "max_attempts"
+
+
+def test_kill_switch_mid_flow_stops_everything(tmp_path, sel):
+    kill = threading.Event()
+    phone = FakePhone(on_tap=lambda p: kill.set())
+    result, evs, names = run(tmp_path, sel, phone, kill=kill)
+    assert result == "kill_switch"
+    assert phone.clicks == [] and "tap_buy" not in names
+    assert any(e["event"] == "aborted" and e["detail"]["reason"] == "kill_switch" for e in evs)
+
+
+def test_kill_while_watching(tmp_path, sel):
+    kill = threading.Event()
+    kill.set()
+    result, _, _ = run(tmp_path, sel, FakePhone(card_after=10**9), kill=kill)
+    assert result == "kill_switch"
+
+
+def test_other_screen_resolution_refuses_before_any_tap(tmp_path, sel):
+    phone = FakePhone(screen=(1080, 2400))
+    result, evs, _ = run(tmp_path, sel, phone)
+    assert result == "tap_point_refused" and phone.taps == []
+
+
+def test_armed_config_is_refused(tmp_path, sel):
+    log = EventLogger("method_b", log_dir=tmp_path)
+    with pytest.raises(ValueError):
+        Sniper(cfg().with_arm(True), sel, FakePhone(), log, threading.Event())
+    log.close()
+
+
+def test_bot_cli_refuses_arm():
+    from method_b_u2.bot import main
+    assert main(["--arm"]) == 2
+
+
+def test_missing_selectors_refuse_start(selectors):
+    for key in ("card_presence", "detail_title", "checkout_total", "checkout_title", "live_activity"):
+        broken = {**selectors, key: None}
+        with pytest.raises(SelectorError):
+            parse_selectors(broken)
+    with pytest.raises(SelectorError):
+        parse_selectors({**selectors, "card_presence": {**selectors["card_presence"], "detector_tap": True}})
+    with pytest.raises(SelectorError):
+        parse_selectors({**selectors, "checkout_total": {**selectors["checkout_total"],
+                                                          "selectors": [{"by": "resourceId", "value": ID("desc")}]}})
+
+
+def test_volume_down_parser():
+    assert is_volume_down("/dev/input/event3: EV_KEY       KEY_VOLUMEDOWN       DOWN")
+    assert not is_volume_down("/dev/input/event3: EV_KEY       KEY_VOLUMEDOWN       UP")
+    assert not is_volume_down("/dev/input/event3: EV_KEY       KEY_VOLUMEUP         DOWN")
+    assert not is_volume_down("/dev/input/event1: EV_ABS       ABS_MT_POSITION_X    000002d0")
+
+
+def test_flow_never_uses_dump_hierarchy():
+    import pathlib
+    for f in pathlib.Path(__file__).resolve().parent.parent.joinpath("method_b_u2").glob("*.py"):
+        assert "dump_hierarchy" not in f.read_text(encoding="utf-8").split('"""', 2)[-1], f
+
+
+class MockU2:
+    """Minimal stand-in for uiautomator2.Device to test the adapter's translation."""
+
+    def __init__(self, infos):
+        self.infos, self.queries, self.clicks, self.pressed = infos, [], [], []
+        self.settings = {}
+
+    def __call__(self, **kw):
+        self.queries.append(kw)
+        mock = self
+
+        class Q:
+            @property
+            def info_list(self):
+                return mock.infos.get(tuple(kw.items())[0], [])
+        return Q()
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+
+    def press(self, key):
+        self.pressed.append(key)
+
+    def app_current(self):
+        return {"package": PKG, "activity": LIVE_ACT}
+
+    def window_size(self):
+        return (1260, 2800)
+
+
+def _info(rid, b, text="", **kw):
+    return {"resourceName": rid, "text": text, "bounds": dict(zip(("left", "top", "right", "bottom"), b)),
+            "enabled": kw.get("enabled", True), "selected": kw.get("selected", False), "clickable": kw.get("clickable", False)}
+
+
+def test_u2_adapter_translation():
+    from method_b_u2.device import U2Device
+    j8y = ID("j8y")
+    m = MockU2({("resourceId", j8y): [_info(j8y, (0, 2224, 1224, 2506)), _info(j8y, (0, 2510, 1224, 2600))],
+                ("textStartsWith", "สั่งซื้อ"): [_info("", (0, 0, 10, 10), "สั่งซื้อ")]})
+    dev = U2Device(m)
+    assert m.settings["operation_delay"] == (0, 0)
+    sel = {"by": "resourceId_in_zone", "value": j8y, "zone": [2220, 2500], "min_area": 1, "toolbar_y_min": 2506}
+    found = dev.find(sel)
+    assert [e.bounds for e in found] == [(0, 2224, 1224, 2506)]           # toolbar copy filtered out
+    assert dev.find({"by": "text_startswith", "value": "สั่งซื้อ", "not": ["สั่งซื้ออีก"]})[0].text == "สั่งซื้อ"
+    dev.click(found[0])
+    dev.tap(180, 2360)
+    dev.back()
+    assert m.clicks == [(612, 2365), (180, 2360)] and m.pressed == ["back"]
+    assert dev.activity() == LIVE_ACT and dev.screen_size() == (1260, 2800)

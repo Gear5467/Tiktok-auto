@@ -5,3 +5,4 @@ armed: false                  # false = dry-run (หยุดที่ checkout)
 max_orders: 1                 # ล็อกไว้ที่ 1 — loader จะ reject ค่าอื่น
 poll_interval_ms: 50
 step_timeout_ms: 3000
+retap_cooldown_ms: 3000       # หลังถูกปฏิเสธ/back: รอการ์ดหาย หรือครบเวลานี้ ก่อนกดการ์ดซ้ำ

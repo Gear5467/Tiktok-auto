@@ -252,6 +252,8 @@ def resolve(selector: dict[str, Any], nodes: list[Node]) -> list[Node]:
     by = selector["by"]
     if by == "resourceId":
         return [n for n in nodes if n.rid == selector["value"]]
+    if by == "className":
+        return [n for n in nodes if n.cls == selector["value"]]
     if by == "text_startswith":
         nots = selector.get("not", [])
         return [n for n in nodes if n.text.startswith(selector["value"])

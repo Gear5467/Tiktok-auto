@@ -52,6 +52,16 @@
   "฿699.00" เป็น node เดียว อ่านแล้วได้ราคาผิด → กฎข้อ 2 (ราคา) บังคับที่ checkout ด้วย `id/total_price` เท่านั้น
 - `recon/captures/` (screenshot มีที่อยู่/เบอร์) ถูก gitignore — ห้าม commit
 
+### วิธี B (`method_b_u2/`) — Task 3
+- **dry-run เท่านั้น**: `Sniper` ปฏิเสธ config ที่ armed, CLI `--arm` exit 2, และไม่โหลด selector ปุ่มสั่งซื้อเลย
+  การเพิ่มการกดสั่งซื้อจริงต้องเป็นงานแยกที่ผู้ใช้สั่งชัดเจน
+- หน้าตัวเลือก (ไซส์/สี) หลังกด "ซื้อเลย": เลือกตัวแรกที่ enabled และไม่มีคำว่า หมด/out of stock ในแต่ละกลุ่ม
+  ถ้ามีตัวที่ selected อยู่แล้วห้ามกดซ้ำ (อาจเป็นการยกเลิกเลือก) → กดยืนยัน; ไม่มี selector `variant` = abort + back
+- ชื่อสินค้าที่หน้ารายละเอียด/checkout มาจาก `detail_title`/`checkout_title` ใน selectors.json (ต้อง analyze ด้วย --keyword
+  ที่ตรงกับชื่อสินค้าที่ใช้ทำ recon) ถ้าไม่มี bot ไม่ยอมเริ่ม
+- back กลับไลฟ์: ห้ามกด back เมื่ออยู่ที่ไลฟ์แล้ว (จะออกจากไลฟ์) — ตรวจ activity ก่อนกดทุกครั้ง
+- ถูกปฏิเสธแล้วห้ามกดการ์ดเดิมวนทันที: รอการ์ดหาย หรือครบ `retap_cooldown_ms`
+
 ### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
 - port `shared/safety.py` (`checkDetail`, `checkOrder`, `checkTapPoint`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
   `hasCurrency`) เป็น JS ใน `method_a_autojs/` ให้พฤติกรรมเหมือนกันทุกจุด (รวม NFKC, เลขไทย, กำกวม → null)
@@ -65,11 +75,11 @@
 
 ## โครงสร้าง
 ```
-config.yaml       keywords, max_price, armed, max_orders, poll_interval_ms, step_timeout_ms
+config.yaml       keywords, max_price, armed, max_orders, poll_interval_ms, step_timeout_ms, retap_cooldown_ms
 shared/           config.py (loader), logger.py (JSONL), price.py (parser), safety.py (5 rules gate)
 recon/            Phase 0: capture.py (read-only) -> captures/; analyze.py + known_selectors.json -> flow.md + selectors.json
 method_a_autojs/  AutoJs6 (JavaScript บนมือถือ)
-method_b_u2/      Python + uiautomator2
+method_b_u2/      Python + uiautomator2: bot.py (CLI), flow.py (Sniper), device.py, selectors.py, killswitch.py
 method_c_cv/      Python + scrcpy + OpenCV (+ Tesseract OCR)
 templates/        รูปปุ่มสำหรับวิธี C
 logs/             <method>_<run_id>.jsonl (gitignored)
