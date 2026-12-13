@@ -2,7 +2,7 @@
 
     python -m recon.analyze recon/captures/<run>            # writes recon/flow.md + recon/selectors.json
     python -m recon.analyze <dir> --keyword "ชื่อสินค้า"      # also locate product title nodes
-    python -m recon.analyze <dir> --card-zone 2045 2305     # override the pinned-card zone (px, y)
+    python -m recon.analyze <dir> --card-zone 2220 2510     # override the pinned-card zone (real px, y)
 
 Rules (CLAUDE.md): never guess.
 - Hand-confirmed selectors live in recon/known_selectors.json. Each is re-validated
@@ -438,10 +438,18 @@ def find_place_order(nodes: list[Node], known: dict[str, Any] | None) -> dict[st
             "excluded": [_node_info(n) for n in excluded]}
 
 
-def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int) -> dict[str, Any]:
-    """Every node (with or without text) that touches the pinned-card zone y0..y1."""
+def is_excluded(nodes: list[Node], n: Node, exclude_rids: set[str]) -> bool:
+    """True if the node or any ancestor carries an excluded resource-id (e.g. live chat)."""
+    return bool(exclude_rids) and (n.rid in exclude_rids or any(a.rid in exclude_rids for a in ancestors(nodes, n)))
+
+
+def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int,
+                     exclude_rids: list[str] | set[str] = ()) -> dict[str, Any]:
+    """Every node (with or without text) that touches the pinned-card zone y0..y1.
+    Live-chat nodes (exclude_rids and their descendants) are listed separately, never as card text."""
     big = 0.6 * screen_h if screen_h else float("inf")
-    rows, containers = [], []
+    ex = set(exclude_rids)
+    rows, containers, chat = [], [], []
     for n in nodes:
         t, b = n.bounds[1], n.bounds[3]
         if b <= y0 or t >= y1 or n.area == 0:
@@ -450,7 +458,10 @@ def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int) -> dict
         rec = {"idx": n.idx, "depth": n.depth, "class": n.cls, "rid": n.rid, "text": n.text, "desc": n.desc,
                "clickable": n.clickable, "long_clickable": n.long_clickable, "focusable": n.focusable,
                "enabled": n.enabled, "bounds": n.bounds_str(), "inside": inside}
-        (containers if n.h > big else rows).append(rec)
+        if is_excluded(nodes, n, ex):
+            chat.append(rec)
+        else:
+            (containers if n.h > big else rows).append(rec)
     with_rid = [r for r in rows if r["rid"]]
     clickable = [r for r in rows if r["clickable"] or r["long_clickable"]]
     labeled = [r for r in rows if r["text"] or r["desc"]]
@@ -466,22 +477,25 @@ def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int) -> dict
     else:
         verdict = "ไม่มี text, resource-id ที่กดได้ หรือ node กดได้เลย — UI tree มองไม่เห็นการ์ด"
         plan = "hybrid"
-    return {"y": [y0, y1], "screen_h": screen_h, "nodes": rows, "containers": containers,
+    return {"y": [y0, y1], "screen_h": screen_h, "nodes": rows, "containers": containers, "chat": chat,
+            "exclude_rids": sorted(ex),
             "with_rid": len(with_rid), "clickable": len(clickable), "labeled": len(labeled),
             "rids": sorted({r["rid"] for r in with_rid}), "verdict": verdict, "plan": plan}
 
 
 HYBRID_PLAN = """\
-**แผน hybrid (เสนอ)** — UI tree มองไม่เห็นข้อความบนการ์ด จึงตรวจ keyword (กฎข้อ 4) ก่อนกดการ์ดจาก tree ไม่ได้
+**แผนที่เลือกแล้ว: กดการ์ดก่อน → ตรวจที่หน้ารายละเอียด → ตรวจซ้ำที่ checkout** (ผู้ใช้อนุมัติ 2026-12-13)
 
-1. **วิธี C เฝ้าการ์ด**: scrcpy stream → ครอปเฉพาะโซน y={y0}-{y1} → template match กรอบการ์ด/ปุ่มบนการ์ด
-   → OCR ชื่อสินค้าในโซนนั้น (Tesseract tha+eng) → ต้องเจอคำใน `keywords` ถึงจะกด (OCR ไม่มั่นใจ = ไม่กด)
-2. **กดการ์ด** ด้วยพิกัดจากภาพ (ผ่าน adb หรือ control channel ของ scrcpy — ทำในวิธี C ไม่ใช่ใน recon){tap_note}
-3. **วิธี B ทำต่อ** ตั้งแต่หน้ารายละเอียด: uiautomator2 ตรวจชื่อสินค้าจาก UI tree อีกรอบ (keyword ต้องตรง ไม่งั้น abort)
-   → กดปุ่มซื้อ → รอ activity `{activity}` → อ่าน `total_price` → `check_order()` → dry-run หยุด / `--arm` ค่อยกด
-4. log ทั้งสองส่วนใช้ `run_id` เดียวกัน method=`hybrid_cb` เพื่อให้ bench เทียบกับ A/B/C ได้
+UI tree มองไม่เห็นข้อความบนการ์ด จึงยอมให้กดการ์ด**โดยยังไม่ตรวจ keyword** — การกดการ์ดแค่เปิดหน้ารายละเอียด ยังไม่ซื้อ
 
-ข้อดี: ขั้นที่เสี่ยงเงิน (ปุ่มซื้อ + ราคา) ใช้ UI tree ที่แม่นกว่า OCR; ภาพใช้แค่ "เห็นการ์ด + ชื่อ" เท่านั้น
+1. **เฝ้าการ์ด** ในโซน y={y0}-{y1} (วิธี B: node กดได้ที่โผล่ใหม่ในโซน / วิธี C: template match) ไม่นับ node แชท
+2. **กดการ์ด** → log `tap_card`{tap_note}
+3. **หน้ารายละเอียด** → `check_detail()`: keyword ต้องอยู่ในชื่อสินค้า และราคาต้องอ่านได้ไม่กำกวม + ≤ `max_price`
+   - ไม่ผ่าน → log `detail_rejected` → กด back กลับไลฟ์ → log `back` → เฝ้าต่อ
+   - ผ่าน → กด "ซื้อเลย" → log `tap_buy`
+4. **checkout** (activity มี `{activity}`) → อ่าน `total_price` → `check_order()` ตามเดิม (keyword + ราคา + max_orders + kill + armed)
+   - dry-run → หยุดที่นี่ / `--arm` + ผ่านทุกข้อ → กดสั่งซื้อ
+   - ไม่ผ่านเพราะ keyword/ราคา → back จนถึงไลฟ์แล้วเฝ้าต่อ
 """
 
 
@@ -563,8 +577,10 @@ def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None
     result["checkout_total"] = find_checkout_total(co["nodes"], known) if co else None
     result["place_order"] = find_place_order(co["nodes"], known) if co else None
     result["card_step"] = cstep["name"] if cstep else cstep_name
-    result["card_zone"] = (card_zone_report(cstep["nodes"], zone[0], zone[1], screen_height(cstep["nodes"], cstep["meta"]))
+    result["card_zone"] = (card_zone_report(cstep["nodes"], zone[0], zone[1],
+                                            screen_height(cstep["nodes"], cstep["meta"]), kz.get("exclude_rids", []))
                            if cstep and zone else None)
+    result["card_tap_policy"] = (known or {}).get("card_tap_policy")
     return result
 
 
@@ -603,7 +619,9 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
     else:
         y0, y1 = cz["y"]
         L.append(f"โซน y={y0}-{y1} (จอสูง {cz['screen_h']} px) — node ในโซน {len(cz['nodes'])} ตัว "
-                 f"(ไม่นับ container เต็มจอ {len(cz['containers'])} ตัว)\n")
+                 f"(ไม่นับ container เต็มจอ {len(cz['containers'])} ตัว, แชท {len(cz['chat'])} ตัว)\n")
+        if cz["screen_h"] and y1 > cz["screen_h"]:
+            L.append(f"⚠️ โซนเกินความสูงจอ ({y1} > {cz['screen_h']}) — ตรวจว่าวัดจากจอจริง ไม่ใช่ภาพที่ถูกย่อ\n")
         L.append(f"- มี text/desc: **{cz['labeled']}** · มี resource-id: **{cz['with_rid']}** "
                  f"· กดได้ (clickable/long-clickable): **{cz['clickable']}**")
         if cz["rids"]:
@@ -618,16 +636,19 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
                      f"{'✓' if r['inside'] else 'ทับบางส่วน'} |")
         L.append("")
         if cz["plan"] == "hybrid":
-            if cz["clickable"]:
-                tap_note = ("\n   (UI tree มี node กดได้ในโซน — ใช้ยืนยันได้ว่าพิกัดที่กดอยู่บน node นั้น "
-                            "แต่ห้ามใช้แทนการตรวจ keyword)")
-            else:
-                tap_note = ""
+            tap_note = ("\n   (มี node กดได้ในโซน — กดที่ node นั้นได้โดยตรง)" if cz["clickable"]
+                        else "\n   (ไม่มี node กดได้ในโซน — ต้องกดด้วยพิกัด)")
             act = (res.get("checkout_activity") or {}).get("want") or "OrderSubmitActivity"
             L.append(HYBRID_PLAN.format(y0=y0, y1=y1, tap_note=tap_note, activity=act))
-            L.append("**คำถามที่ต้องตัดสินใจ:** ถ้า OCR ชื่อบนการ์ดช้า/ไม่แม่น จะยอมให้กดการ์ดก่อน (แค่เปิดหน้ารายละเอียด "
-                     "ยังไม่ซื้อ) แล้วตรวจ keyword ที่หน้ารายละเอียดแทนไหม — เร็วขึ้น แต่เป็นการผ่อนกฎข้อ 4 "
-                     "จึงต้องให้ผู้ใช้ตัดสิน ค่าเริ่มต้นคือ **ไม่ยอม**\n")
+        if cz["chat"]:
+            L.append(f"<details><summary>node แชทที่ถูกกรองออก ({len(cz['chat'])}) — rid: "
+                     + ", ".join(f"`{r.rsplit('/', 1)[-1]}`" for r in cz["exclude_rids"]) + "</summary>\n")
+            L.append("| idx | class | resource-id | text/desc | click | bounds |")
+            L.append("|---|---|---|---|---|---|")
+            for r in cz["chat"]:
+                L.append(f"| {r['idx']} | {_short_cls(r['class'])} | `{r['rid'] or '-'}` | "
+                         f"{_md_escape(r['text'] or r['desc'], 30) or '∅'} | {'✓' if r['clickable'] else ''} | `{r['bounds']}` |")
+            L.append("\n</details>\n")
 
     # --- checkout activity
     ca = res.get("checkout_activity") or {}
@@ -749,7 +770,9 @@ def selectors_json(res: dict[str, Any]) -> dict[str, Any]:
         "place_order_status": (po["status"] if po else "NO_CHECKOUT_STEP"),
         "card_zone": ({"step": res.get("card_step"), "y": cz["y"], "screen_h": cz["screen_h"],
                        "labeled": cz["labeled"], "with_rid": cz["with_rid"], "clickable": cz["clickable"],
-                       "rids": cz["rids"], "plan": cz["plan"]} if cz else None),
+                       "rids": cz["rids"], "plan": cz["plan"], "exclude_rids": cz["exclude_rids"],
+                       "chat_excluded": len(cz["chat"])} if cz else None),
+        "card_tap_policy": res.get("card_tap_policy"),
         "buy_buttons": {
             s["name"]: [{"label": n.label, "attr": n.label_attr, "rid": n.rid, "bounds": n.bounds_str(),
                          "click_bounds": t.bounds_str() if t else None, "click_rid": t.rid if t else None}

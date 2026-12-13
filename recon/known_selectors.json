@@ -10,16 +10,41 @@
   },
   "forbidden_total": {
     "_comment": "id/desc = 'ยอดรวมค่าสินค้า' (merchandise subtotal, not the amount to pay). Never read the price from these.",
-    "rids": ["com.ss.android.ugc.trill:id/desc"],
-    "label_startswith": ["ยอดรวมค่าสินค้า", "ยอดรวมค่าจัดส่ง"]
+    "rids": [
+      "com.ss.android.ugc.trill:id/desc"
+    ],
+    "label_startswith": [
+      "ยอดรวมค่าสินค้า",
+      "ยอดรวมค่าจัดส่ง"
+    ]
   },
   "place_order": {
     "rid": "com.ss.android.ugc.trill:id/wu8",
     "text_startswith": "สั่งซื้อ",
-    "not_buttons": ["สรุปคำสั่งซื้อ"]
+    "not_buttons": [
+      "สรุปคำสั่งซื้อ"
+    ]
   },
   "card_zone": {
+    "_comment": "Real screen is 1260x2800 px. Earlier y=2045-2305 was measured on a downscaled screenshot (wrong). Chat comments overlap the zone: nodes with these rids (and their children) are not card text.",
     "step": "02_card",
-    "y": [2045, 2305]
+    "y": [
+      2220,
+      2510
+    ],
+    "screen": [
+      1260,
+      2800
+    ],
+    "exclude_rids": [
+      "com.ss.android.ugc.trill:id/text",
+      "com.ss.android.ugc.trill:id/fbx",
+      "com.ss.android.ugc.trill:id/pwo"
+    ]
+  },
+  "card_tap_policy": {
+    "_comment": "User decision 2026-12-13: the card has no text in the UI tree, so tapping the card (opens the detail page only, buys nothing) is allowed WITHOUT a keyword check. Before tapping ซื้อเลย the detail page must pass check_detail() (keyword + max_price); checkout must pass check_order(). On failure press back to the live and keep watching.",
+    "tap_card_without_keyword": true,
+    "on_reject": "back_to_live"
   }
 }

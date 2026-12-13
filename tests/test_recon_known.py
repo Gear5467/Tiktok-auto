@@ -37,7 +37,10 @@ def test_known_file_has_real_ids():
     assert ID("desc") in KNOWN["forbidden_total"]["rids"]
     assert KNOWN["place_order"]["rid"] == ID("wu8")
     assert KNOWN["checkout_activity"] == "OrderSubmitActivity"
-    assert KNOWN["card_zone"]["y"] == [2045, 2305]
+    assert KNOWN["card_zone"]["y"] == [2220, 2510]
+    assert KNOWN["card_zone"]["screen"] == [1260, 2800]
+    assert {ID("text"), ID("fbx"), ID("pwo")} <= set(KNOWN["card_zone"]["exclude_rids"])
+    assert KNOWN["card_tap_policy"]["tap_card_without_keyword"] is True
 
 
 # ------------------------------------------------ total_price vs desc
@@ -157,31 +160,52 @@ def test_place_order_ambiguous_text_without_rid():
 
 # ------------------------------------------------ card zone
 
+CHAT_RIDS = [ID("text"), ID("fbx"), ID("pwo")]
+CHAT = node(rid=ID("pwo"), cls="androidx.recyclerview.widget.RecyclerView", b=(0, 1700, 900, 2400), kids=(
+    node(rid=ID("fbx"), cls="android.widget.LinearLayout", click=True, b=(0, 2230, 900, 2300),
+         kids=node(text="ไอแพดยังมีไหมคะ", rid=ID("text"), b=(20, 2235, 880, 2295)))))
 CARD_EMPTY = [
-    node(cls="android.widget.FrameLayout", b=(0, 0, 1080, 2400)),                     # full-screen container
-    node(cls="android.widget.FrameLayout", click=True, b=(24, 2050, 1056, 2300),
-         kids=node(cls="android.widget.ImageView", b=(40, 2070, 240, 2280))),
-    node(cls="android.view.View", b=(0, 1900, 1080, 2100)),                             # partly overlaps
-    node(text="สวัสดีค่ะ", b=(40, 1500, 600, 1550)),                                    # chat, outside zone
+    node(cls="android.widget.FrameLayout", b=(0, 0, 1260, 2800)),                     # full-screen container
+    node(cls="android.widget.FrameLayout", click=True, b=(28, 2225, 1232, 2505),
+         kids=node(cls="android.widget.ImageView", b=(46, 2245, 280, 2490))),
+    node(cls="android.view.View", b=(0, 2100, 1260, 2300)),                             # partly overlaps
+    node(text="สวัสดีค่ะ", b=(40, 1500, 600, 1550)),                                    # outside zone
+    CHAT,
 ]
 
 
 def test_card_zone_lists_textless_nodes_and_plans_hybrid():
-    z = card_zone_report(parse_xml(dump(*CARD_EMPTY)), 2045, 2305, 2400)
+    z = card_zone_report(parse_xml(dump(*CARD_EMPTY)), 2220, 2510, 2800, CHAT_RIDS)
     assert z["labeled"] == 0 and z["with_rid"] == 0 and z["clickable"] == 1
     assert z["plan"] == "hybrid"
-    assert len(z["nodes"]) == 3                               # card, image, partial view — not the chat line
+    assert len(z["nodes"]) == 3                               # card, image, partial view — no chat, no outside line
     assert any(not r["inside"] for r in z["nodes"])
     assert len(z["containers"]) == 2                          # root + full-screen frame
 
 
+def test_chat_comment_is_never_card_text():
+    nodes = parse_xml(dump(*CARD_EMPTY))
+    z = card_zone_report(nodes, 2220, 2510, 2800, CHAT_RIDS)
+    assert z["labeled"] == 0
+    assert {r["rid"] for r in z["chat"]} == set(CHAT_RIDS)    # pwo list, fbx row, text node — all filtered
+    assert "ไอแพดยังมีไหมคะ" not in [r["text"] for r in z["nodes"]]
+    # without the filter the chat text would wrongly look like card text containing a keyword
+    assert card_zone_report(nodes, 2220, 2510, 2800)["labeled"] == 1
+
+
+def test_chat_filter_covers_descendants_without_rid():
+    chat = node(rid=ID("fbx"), b=(0, 2230, 900, 2300), kids=node(text="iPad ฿9 ด่วน", b=(20, 2235, 880, 2295)))
+    z = card_zone_report(parse_xml(dump(chat)), 2220, 2510, 2800, CHAT_RIDS)
+    assert z["labeled"] == 0 and len(z["chat"]) == 2
+
+
 def test_card_zone_nothing_at_all():
-    z = card_zone_report(parse_xml(dump(node(text="chat", b=(0, 100, 10, 110)))), 2045, 2305, 2400)
+    z = card_zone_report(parse_xml(dump(node(text="chat", b=(0, 100, 10, 110)))), 2220, 2510, 2800, CHAT_RIDS)
     assert z["nodes"] == [] and z["plan"] == "hybrid"
 
 
 def test_card_zone_with_text_is_plan_b():
-    z = card_zone_report(parse_xml(dump(node(text="iPad ฿9", click=True, b=(24, 2050, 1056, 2300)))), 2045, 2305, 2400)
+    z = card_zone_report(parse_xml(dump(node(text="iPad ฿9", click=True, b=(28, 2225, 1232, 2505)))), 2220, 2510, 2800)
     assert z["plan"] == "B"
 
 
@@ -192,7 +216,7 @@ def test_end_to_end_with_known(tmp_path):
     cap.mkdir()
     (cap / "02_card.xml").write_text(dump(*CARD_EMPTY), encoding="utf-8")
     (cap / "02_card.json").write_text(json.dumps({"package": PKG, "activity": ".LiveActivity",
-                                                  "display": {"height": 2400}}), encoding="utf-8")
+                                                  "display": {"width": 1260, "height": 2800}}), encoding="utf-8")
     (cap / "04_order.xml").write_text(dump(HEADER, *ITEM, *SUBTOTAL, *SHIPPING, *TOTAL, ORDER_BTN), encoding="utf-8")
     (cap / "04_order.json").write_text(json.dumps({"package": PKG, "activity":
                                                    "com.bytedance.android.shop.OrderSubmitActivity"}), encoding="utf-8")
@@ -200,13 +224,16 @@ def test_end_to_end_with_known(tmp_path):
     assert res["checkout_step"] == "04_order"                 # found via activity, not by name
     assert res["checkout_activity"]["ok"] is True
     md = render_md(res, tmp_path / "flow.md")
-    assert "แผน hybrid" in md and "total_price" in md and "**FOUND**" in md
+    assert "กดการ์ดก่อน" in md and "check_detail()" in md and "total_price" in md and "**FOUND**" in md
+    assert "node แชทที่ถูกกรองออก (3)" in md and "คำถามที่ต้องตัดสินใจ" not in md
     sel = selectors_json(res)
     assert sel["checkout_total"]["selectors"] == [{"by": "resourceId", "value": ID("total_price")}]
     assert sel["checkout_total"]["value"] == 49.0
     assert sel["checkout_activity"] == {"contains": "OrderSubmitActivity", "verified": True}
     assert sel["place_order"]["target"]["rid"] == ID("wu8")
     assert sel["card_zone"]["plan"] == "hybrid"
+    assert sel["card_zone"]["y"] == [2220, 2510] and sel["card_zone"]["chat_excluded"] == 3
+    assert sel["card_tap_policy"]["on_reject"] == "back_to_live"
     assert "สรุปคำสั่งซื้อ" not in [b["label"] for b in sel["buy_buttons"]["04_order"]]
 
 

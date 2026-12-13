@@ -9,13 +9,18 @@
    (`armed: true` ในไฟล์ config อย่างเดียวไม่พอ — `load_config()` จะ ignore)
 2. **Price ceiling** — อ่านราคาบนหน้า checkout ก่อนกดเสมอ ถ้า > `max_price` หรืออ่านไม่ได้/กำกวม → ยกเลิก
 3. **Max orders = 1** — สั่งสำเร็จ 1 ครั้งแล้วหยุดตัวเองทันที (config loader reject ค่าอื่น)
-4. **Keyword match** — ชื่อสินค้าต้องมีคำใน `keywords` ถึงจะเริ่มกด
+4. **Keyword match** — ชื่อสินค้าต้องมีคำใน `keywords` ก่อนกด "ซื้อเลย" และก่อนกดสั่งซื้อ
+   (ข้อยกเว้นที่ผู้ใช้อนุมัติ 2026-12-13: การ์ด pin ไม่มี text ใน UI tree จึง**กดการ์ดได้โดยยังไม่เช็ก keyword**
+   เพราะแค่เปิดหน้ารายละเอียด — keyword + ราคาถูกบังคับที่หน้ารายละเอียดด้วย `check_detail()` แทน)
 5. **Kill switch** — `q` บนคอม หรือ volume down บนมือถือ หยุดทันที
 
 ทุก action เขียน log JSONL (timestamp ms) และ screenshot ตอนตัดสินใจกดสั่งซื้อ
 
 ### ข้อบังคับสำหรับโค้ด
-- ก่อนกดปุ่มสั่งซื้อสุดท้าย **ต้อง** เรียก `shared.safety.check_order()` และกดเฉพาะเมื่อ `.ok is True`
+- Flow: กดการ์ด → หน้ารายละเอียด **ต้อง** ผ่าน `shared.safety.check_detail()` (keyword + ราคา ≤ max_price) ก่อนกด "ซื้อเลย"
+  → checkout **ต้อง** ผ่าน `shared.safety.check_order()` ก่อนกดสั่งซื้อสุดท้าย กดเฉพาะเมื่อ `.ok is True`
+- ไม่ผ่านที่หน้ารายละเอียดหรือ checkout (keyword/ราคา) → กด back กลับไลฟ์แล้วเฝ้าต่อ (log `detail_rejected`/`aborted` + `back`)
+  ยกเว้น `kill_switch` / `max_orders_reached` → หยุดบอท
   (วิธี A เป็น JS ต้อง port logic เดียวกันและมี test เทียบผล)
 - ค่าที่ไม่แน่ใจ (ราคา None, OCR confidence ต่ำ, หลายราคาในข้อความเดียว) = ยกเลิก ห้ามเดา
 - ห้ามแก้ test ด้านความปลอดภัยให้ผ่านโดยลดเงื่อนไข ถ้าต้องเปลี่ยนให้ถามผู้ใช้ก่อน
@@ -31,13 +36,16 @@
 - ปุ่มสั่งซื้อ: `id/wu8` หรือ text ขึ้นต้น "สั่งซื้อ" (ไม่ใช่ "สรุปคำสั่งซื้อ" ซึ่งเป็นหัวข้อ) ถ้าทั้งสองเจอแต่ชี้คนละปุ่ม = abort
   `wu8` เป็น id ที่ถูก obfuscate จะเปลี่ยนเมื่อ TikTok อัปเดต → ทำ recon ใหม่ทุกครั้งก่อนไลฟ์
 - ถึงหน้า checkout แล้ว = activity มีคำว่า `OrderSubmitActivity` (ใช้เป็นเงื่อนไขก่อนอ่านราคา/กดสั่งซื้อ)
-- การ์ด pin บนไลฟ์ (โซน y≈2045-2305 บนจอ 2400px) **ไม่มี text ใน UI tree** → keyword match ก่อนกดการ์ดต้องใช้ OCR (วิธี C)
-  แผนเสนอ: hybrid — C เฝ้า/OCR การ์ด, B ทำต่อตั้งแต่หน้ารายละเอียด (ตรวจ keyword ซ้ำจาก tree) รอผู้ใช้ยืนยัน
-  ห้ามกดการ์ดโดยไม่ผ่าน keyword match เว้นแต่ผู้ใช้อนุญาตชัดเจน (เป็นการผ่อนกฎข้อ 4)
+- จอจริง vivo 1260x2800 px (พิกัดทั้งหมดเป็น px จอจริง ห้ามวัดจากภาพที่ถูกย่อ)
+- การ์ด pin บนไลฟ์: โซน y=2220-2510 **ไม่มี text ใน UI tree** → กดการ์ดได้โดยไม่เช็ก keyword (ดูกฎข้อ 4)
+- คอมเมนต์แชท (`id/text`, `id/fbx`, `id/pwo` และลูกของมัน) ทับโซนการ์ด → ห้ามนับเป็นข้อความ/ปุ่มของการ์ด
+  (ไม่งั้นคอมเมนต์ "ไอแพดยังมีไหม" จะถูกเข้าใจว่าเป็นการ์ด iPad)
+- ราคาบนหน้ารายละเอียดมักมีราคาเต็มขีดฆ่าคู่ราคาลด → ต้องมี selector ราคาที่ยืนยันจาก dump จริง (`03_detail`) ก่อน
+  ยังไม่มี = `check_detail()` ได้ `price_unreadable` → back เสมอ ห้ามเดา
 - `recon/captures/` (screenshot มีที่อยู่/เบอร์) ถูก gitignore — ห้าม commit
 
 ### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
-- port `shared/safety.py` (`checkPrice`/`checkOrder`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
+- port `shared/safety.py` (`checkDetail`, `checkOrder`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,
   `hasCurrency`) เป็น JS ใน `method_a_autojs/` ให้พฤติกรรมเหมือนกันทุกจุด (รวม NFKC, เลขไทย, กำกวม → null)
 - ใช้ test case ชุดเดียวกับ Python: `tests/cases/price_cases.json` และ `tests/cases/safety_cases.json`
   (JS test อ่านไฟล์ JSON นี้โดยตรง รันด้วย Node บน Mac) ห้าม copy case ไปเขียนแยก
@@ -62,7 +70,7 @@ tests/            pytest; tests/cases/*.json = test case ที่ใช้ร�
 
 ## Log format
 1 บรรทัดต่อ event: `{"ts_ms": int, "method": str, "event": str, "detail": {...}}`
-events: `run_start, run_end, card_seen, tap_card, tap_buy, checkout_seen, price_read, order_tapped, aborted, screenshot, rtt, error, info`
+events: `run_start, run_end, card_seen, tap_card, detail_seen, detail_rejected, back, tap_buy, checkout_seen, price_read, order_tapped, aborted, screenshot, rtt, error, info`
 
 ## คำสั่ง
 - test: `python3 -m pytest -q`

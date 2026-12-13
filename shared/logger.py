@@ -16,7 +16,7 @@ LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 
 EVENTS = frozenset({
     "run_start", "run_end",
-    "card_seen", "tap_card", "tap_buy", "checkout_seen",
+    "card_seen", "tap_card", "detail_seen", "detail_rejected", "back", "tap_buy", "checkout_seen",
     "price_read", "order_tapped", "aborted",
     "screenshot", "rtt", "error", "info",
 })
