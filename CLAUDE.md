@@ -38,6 +38,10 @@
 - ถึงหน้า checkout แล้ว = activity มีคำว่า `OrderSubmitActivity` (ใช้เป็นเงื่อนไขก่อนอ่านราคา/กดสั่งซื้อ)
 - จอจริง vivo 1260x2800 px (พิกัดทั้งหมดเป็น px จอจริง ห้ามวัดจากภาพที่ถูกย่อ)
 - การ์ด pin บนไลฟ์: โซน y=2220-2510 **ไม่มี text ใน UI tree** → กดการ์ดได้โดยไม่เช็ก keyword (ดูกฎข้อ 4)
+- ตรวจว่าการ์ดโผล่ = วิธี B ใช้ `recon/selectors.json` → `card_presence.selector` (`resourceId_in_zone`) เท่านั้น
+  ไม่ใช้ hybrid/วิธี C สำหรับการ์ด selector นี้ต้องผ่านการเทียบ `02_card` vs `02b_no_card` (มีการ์ด=เจอ, ไม่มี=ไม่เจอ)
+  ถ้า `card_presence.selector` เป็น `null` ห้ามเดา id เอง — ให้ถามผู้ใช้/ดูวิธีตรวจอื่นใน flow.md
+- node ตรวจการ์ดคือจุดกดด้วย จึงต้องเป็นตัวการ์ด (≥25% ของโซน, `min_area`) **ห้ามใช้/ห้ามกดปุ่ม X ปิดการ์ด**
 - คอมเมนต์แชท (`id/text`, `id/fbx`, `id/pwo` และลูกของมัน) ทับโซนการ์ด → ห้ามนับเป็นข้อความ/ปุ่มของการ์ด
   (ไม่งั้นคอมเมนต์ "ไอแพดยังมีไหม" จะถูกเข้าใจว่าเป็นการ์ด iPad)
 - ราคาบนหน้ารายละเอียดมักมีราคาเต็มขีดฆ่าคู่ราคาลด → ต้องมี selector ราคาที่ยืนยันจาก dump จริง (`03_detail`) ก่อน
@@ -50,7 +54,8 @@
 - ใช้ test case ชุดเดียวกับ Python: `tests/cases/price_cases.json` และ `tests/cases/safety_cases.json`
   (JS test อ่านไฟล์ JSON นี้โดยตรง รันด้วย Node บน Mac) ห้าม copy case ไปเขียนแยก
 - เพิ่ม/แก้ case ที่ไฟล์ JSON เท่านั้น เพื่อให้ Python และ JS ถูกทดสอบด้วยชุดเดียวกันเสมอ
-- รูปแบบ selector ใน `recon/selectors.json` (`resourceId`, `text_startswith` + `not`, `label_inline`, `label_row`)
+- รูปแบบ selector ใน `recon/selectors.json` (`resourceId`, `resourceId_in_zone`, `text_startswith` + `not`,
+  `label_inline`, `label_row`)
   และการตรวจ `require_label` ต้อง implement ใน JS
   ให้ตรงกับ `recon.analyze.resolve()`
 

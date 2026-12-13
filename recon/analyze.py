@@ -69,6 +69,7 @@ class Node:
     enabled: bool = True
     long_clickable: bool = False
     focusable: bool = False
+    visible: bool = True
     children: list[int] = field(default_factory=list)
 
     @property
@@ -120,6 +121,7 @@ def parse_xml(xml: str) -> list[Node]:
                 enabled=el.get("enabled", "true") == "true",
                 long_clickable=el.get("long-clickable") == "true",
                 focusable=el.get("focusable") == "true",
+                visible=el.get("visible-to-user", "true") == "true",
             ))
             if parent is not None:
                 nodes[parent].children.append(idx)
@@ -261,6 +263,11 @@ def resolve(selector: dict[str, Any], nodes: list[Node]) -> list[Node]:
         L = labels[0]
         return _dedupe_nested(nodes, [p for p in price_nodes(nodes)
                                       if p is not L and _same_row(L, p) and p.bounds[0] >= L.bounds[0]])
+    if by == "resourceId_in_zone":
+        y0, y1 = selector["zone"]
+        ex = set(selector.get("exclude_rids", []))
+        return [n for n in nodes if n.rid == selector["value"] and n.visible and n.area >= selector.get("min_area", 1)
+                and n.bounds[3] > y0 and n.bounds[1] < y1 and not is_excluded(nodes, n, ex)]
     raise ValueError(f"unknown selector {by!r}")
 
 
@@ -467,20 +474,106 @@ def card_zone_report(nodes: list[Node], y0: int, y1: int, screen_h: int,
     labeled = [r for r in rows if r["text"] or r["desc"]]
     if labeled:
         verdict = "มี text/desc ในโซนการ์ด — ใช้ keyword match จาก UI tree ได้ (ตรวจกับ screenshot อีกครั้ง)"
-        plan = "B"
+        plan = "B_text"
     elif clickable and any(r["rid"] for r in clickable):
         verdict = "ไม่มี text แต่มี node กดได้ที่มี resource-id — รู้ว่าการ์ดโผล่/กดได้ แต่ตรวจ keyword จาก tree ไม่ได้"
-        plan = "hybrid"
+        plan = "tap_then_verify"
     elif clickable:
         verdict = "ไม่มี text/resource-id มีแต่ node กดได้ (ระบุได้แค่ด้วย bounds) — ตรวจ keyword จาก tree ไม่ได้"
-        plan = "hybrid"
+        plan = "tap_then_verify"
     else:
         verdict = "ไม่มี text, resource-id ที่กดได้ หรือ node กดได้เลย — UI tree มองไม่เห็นการ์ด"
-        plan = "hybrid"
+        plan = "tap_then_verify"
     return {"y": [y0, y1], "screen_h": screen_h, "nodes": rows, "containers": containers, "chat": chat,
             "exclude_rids": sorted(ex),
             "with_rid": len(with_rid), "clickable": len(clickable), "labeled": len(labeled),
             "rids": sorted({r["rid"] for r in with_rid}), "verdict": verdict, "plan": plan}
+
+
+MIN_CARD_BODY_RATIO = 0.25   # detector/tap node must cover >= 25% of the card zone
+
+
+def _zone_nodes(nodes: list[Node], y0: int, y1: int, screen_h: int, ex: set[str]) -> list[Node]:
+    """Visible, non-chat, non-fullscreen nodes with area that touch the zone."""
+    big = 0.6 * screen_h if screen_h else float("inf")
+    return [n for n in nodes if n.visible and n.area > 0 and n.bounds[3] > y0 and n.bounds[1] < y1
+            and n.h <= big and not is_excluded(nodes, n, ex)]
+
+
+def _descendants(nodes: list[Node], n: Node) -> int:
+    return sum(1 + _descendants(nodes, nodes[c]) for c in n.children)
+
+
+def compare_card_presence(card: list[Node], nocard: list[Node], y0: int, y1: int, screen_h: int,
+                          exclude_rids: list[str] | set[str] = ()) -> dict[str, Any]:
+    """Is there a resource-id that is in the card zone when a card is pinned and gone when it is not?"""
+    ex = set(exclude_rids)
+    zc = _zone_nodes(card, y0, y1, screen_h, ex)
+    zn = _zone_nodes(nocard, y0, y1, screen_h, ex)
+    cands = sorted([n for n in zc if n.rid and (n.clickable or n.long_clickable)], key=lambda n: -n.area)
+    screen_w = max((n.bounds[2] for n in card), default=0)
+    # The detector is also the tap point, so it must be the card body — never a small
+    # node such as the card's X close button (tapping it would close the card).
+    min_body = MIN_CARD_BODY_RATIO * screen_w * (y1 - y0)
+
+    rows, seen = [], set()
+    for c in cands:
+        if c.rid in seen:
+            continue
+        seen.add(c.rid)
+        sel = {"by": "resourceId_in_zone", "value": c.rid, "zone": [y0, y1], "min_area": max(1, c.area // 2),
+               "exclude_rids": sorted(ex)}
+        in_card = resolve(sel, card)
+        in_no = resolve(sel, nocard)
+        anywhere = [n for n in nocard if n.rid == c.rid]
+        if in_no:
+            state = "still_visible"
+        elif anywhere:
+            state = "hidden"   # exists but outside the zone / zero size / not visible-to-user
+        else:
+            state = "gone"
+        same = [n for n in in_no if n.bounds == c.bounds]
+        rows.append({"rid": c.rid, "class": c.cls, "bounds": c.bounds_str(), "area": c.area,
+                     "children": _descendants(card, c), "in_card": len(in_card), "state": state,
+                     "no_card_bounds": [n.bounds_str() for n in anywhere],
+                     "no_card_children": [_descendants(nocard, n) for n in anywhere],
+                     "same_bounds_when_no_card": bool(same), "too_small": c.area < min_body,
+                     "usable": state != "still_visible" and len(in_card) == 1 and c.area >= min_body,
+                     "selector": sel})
+
+    chosen = next((r for r in rows if r["usable"]), None)
+
+    # diff for alternatives: rids (any node, clickable or not) visible in the zone only when the card is there
+    rc = {n.rid for n in zc if n.rid}
+    rn = {n.rid for n in zn if n.rid}
+    only_card = sorted(rc - rn)
+    alts: list[str] = []
+    if not chosen:
+        if not cands:
+            alts.append("ไม่มี node กดได้ที่มี resource-id ในโซนการ์ดของ 02_card เลย — ตรวจโซน/ถ่าย 02_card ใหม่")
+        for r in rows:
+            if r["state"] == "still_visible":
+                ch, nch = r["children"], r["no_card_children"]
+                if nch and ch > max(nch):
+                    alts.append(f"`{r['rid']}` ยังอยู่ตอนไม่มีการ์ด แต่จำนวน node ลูกต่างกัน ({ch} vs {max(nch)}) "
+                                f"→ ตรวจ `{r['rid']}` + จำนวนลูก ≥ {ch}")
+                if not r["same_bounds_when_no_card"]:
+                    alts.append(f"`{r['rid']}` ยังอยู่แต่ขนาด/ตำแหน่งเปลี่ยน ({r['bounds']} vs {r['no_card_bounds']}) "
+                                f"→ ตรวจ bounds ให้ตรงกับตอนมีการ์ด")
+        for rid in only_card:
+            alts.append(f"`{rid}` มีเฉพาะตอนมีการ์ด แต่เล็ก/ไม่ใช่ตัวการ์ด → ใช้เป็นตัวตรวจได้ แต่ต้องกดที่ตัวการ์ด "
+                        f"(node กดได้ขนาดใหญ่) ห้ามกดที่ node นี้ (อาจเป็นปุ่ม X ปิดการ์ด)")
+        alts.append("สำรอง: ใช้ภาพ (วิธี C) เฉพาะตรวจว่า 'การ์ดโผล่' ในโซนนี้ แล้วทำต่อด้วยทาง 2 ตามเดิม")
+    if chosen:
+        status = "FOUND"
+        why = (f"`{chosen['rid']}` อยู่ในโซนตอนมีการ์ด และ"
+               + ("หายจาก dump" if chosen["state"] == "gone" else "ไม่อยู่ในโซน/มองไม่เห็น") + "ตอนไม่มีการ์ด")
+    elif rows and all(r["state"] == "still_visible" for r in rows):
+        status, why = "NOT_FOUND", "resource-id ของการ์ดยังอยู่ในโซนแม้ไม่มีการ์ด — ใช้ตรวจว่าการ์ดโผล่ไม่ได้"
+    else:
+        status, why = "NOT_FOUND", "ไม่มี resource-id ที่แยกได้ว่ามี/ไม่มีการ์ด"
+    return {"status": status, "reason": why, "chosen": chosen, "candidates": rows,
+            "only_with_card_rids": only_card, "alternatives": alts}
 
 
 HYBRID_PLAN = """\
@@ -488,7 +581,8 @@ HYBRID_PLAN = """\
 
 UI tree มองไม่เห็นข้อความบนการ์ด จึงยอมให้กดการ์ด**โดยยังไม่ตรวจ keyword** — การกดการ์ดแค่เปิดหน้ารายละเอียด ยังไม่ซื้อ
 
-1. **เฝ้าการ์ด** ในโซน y={y0}-{y1} (วิธี B: node กดได้ที่โผล่ใหม่ในโซน / วิธี C: template match) ไม่นับ node แชท
+1. **เฝ้าการ์ด (วิธี B)** ในโซน y={y0}-{y1} ด้วย resource-id จากหัวข้อ "ตรวจว่าการ์ดโผล่" ด้านล่าง ไม่นับ node แชท
+   (ไม่ใช้ hybrid / วิธี C สำหรับการ์ด)
 2. **กดการ์ด** → log `tap_card`{tap_note}
 3. **หน้ารายละเอียด** → `check_detail()`: keyword ต้องอยู่ในชื่อสินค้า และราคาต้องอ่านได้ไม่กำกวม + ≤ `max_price`
    - ไม่ผ่าน → log `detail_rejected` → กด back กลับไลฟ์ → log `back` → เฝ้าต่อ
@@ -581,6 +675,18 @@ def analyze(cap_dir: Path, keywords: list[str], checkout_step: str | None = None
                                             screen_height(cstep["nodes"], cstep["meta"]), kz.get("exclude_rids", []))
                            if cstep and zone else None)
     result["card_tap_policy"] = (known or {}).get("card_tap_policy")
+    nstep_name = kz.get("no_card_step") or "02b_no_card"
+    nstep = next((s for s in steps if s["name"] == nstep_name), None)
+    result["no_card_step"] = nstep_name
+    if cstep and nstep and zone:
+        result["card_presence"] = compare_card_presence(
+            cstep["nodes"], nstep["nodes"], zone[0], zone[1],
+            screen_height(cstep["nodes"], cstep["meta"]), kz.get("exclude_rids", []))
+    else:
+        missing = [n for n, st in ((cstep_name, cstep), (nstep_name, nstep)) if st is None]
+        result["card_presence"] = {"status": "NO_DATA", "reason": "ไม่มีไฟล์ " + ", ".join(f"`{m}.xml`" for m in missing)
+                                   if missing else "ไม่ได้กำหนดโซน", "chosen": None, "candidates": [],
+                                   "only_with_card_rids": [], "alternatives": []}
     return result
 
 
@@ -635,7 +741,7 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
                      f"{'✓' if r['long_clickable'] else ''} | {'✓' if r['focusable'] else ''} | `{r['bounds']}` | "
                      f"{'✓' if r['inside'] else 'ทับบางส่วน'} |")
         L.append("")
-        if cz["plan"] == "hybrid":
+        if cz["plan"] == "tap_then_verify":
             tap_note = ("\n   (มี node กดได้ในโซน — กดที่ node นั้นได้โดยตรง)" if cz["clickable"]
                         else "\n   (ไม่มี node กดได้ในโซน — ต้องกดด้วยพิกัด)")
             act = (res.get("checkout_activity") or {}).get("want") or "OrderSubmitActivity"
@@ -649,6 +755,31 @@ def render_md(res: dict[str, Any], md_path: Path) -> str:
                 L.append(f"| {r['idx']} | {_short_cls(r['class'])} | `{r['rid'] or '-'}` | "
                          f"{_md_escape(r['text'] or r['desc'], 30) or '∅'} | {'✓' if r['clickable'] else ''} | `{r['bounds']}` |")
             L.append("\n</details>\n")
+
+    # --- card presence
+    cp = res.get("card_presence")
+    if cp is not None:
+        L.append(f"## ตรวจว่าการ์ดโผล่ (`{res.get('card_step')}` vs `{res.get('no_card_step')}`)\n")
+        L.append(f"**{cp['status']}**: {cp['reason']}\n")
+        if cp["chosen"]:
+            c = cp["chosen"]
+            L.append(f"- ตัวตรวจ (วิธี B): `{json.dumps(c['selector'], ensure_ascii=False)}`")
+            L.append(f"- จุดกดการ์ด: `{c['bounds']}` ({_short_cls(c['class'])})")
+            L.append("- id นี้ถูก obfuscate ได้ → ทำ recon (02_card + 02b_no_card) ใหม่หลัง TikTok อัปเดต\n")
+        if cp["candidates"]:
+            L.append("| resource-id | class | bounds (มีการ์ด) | ลูก | ตอนไม่มีการ์ด | bounds (ไม่มีการ์ด) | ใช้ได้ |")
+            L.append("|---|---|---|---|---|---|---|")
+            st = {"gone": "หายจาก dump", "hidden": "มีแต่ไม่อยู่ในโซน/มองไม่เห็น", "still_visible": "**ยังอยู่ในโซน**"}
+            for r in cp["candidates"]:
+                L.append(f"| `{r['rid']}` | {_short_cls(r['class'])} | `{r['bounds']}` | {r['children']} | "
+                         f"{st[r['state']]} | {', '.join(f'`{b}`' for b in r['no_card_bounds']) or '-'} | "
+                         f"{'✓' if r['usable'] else ('✗ (เล็กเกิน — อาจเป็นปุ่ม X)' if r['too_small'] else '✗')} |")
+            L.append("")
+        if cp["alternatives"]:
+            L.append("**วิธีตรวจอื่นที่เสนอ**\n")
+            for a in cp["alternatives"]:
+                L.append(f"- {a}")
+            L.append("")
 
     # --- checkout activity
     ca = res.get("checkout_activity") or {}
@@ -773,6 +904,11 @@ def selectors_json(res: dict[str, Any]) -> dict[str, Any]:
                        "rids": cz["rids"], "plan": cz["plan"], "exclude_rids": cz["exclude_rids"],
                        "chat_excluded": len(cz["chat"])} if cz else None),
         "card_tap_policy": res.get("card_tap_policy"),
+        "card_presence": ({"status": res["card_presence"]["status"],
+                           "selector": res["card_presence"]["chosen"]["selector"],
+                           "tap_bounds": res["card_presence"]["chosen"]["bounds"]}
+                          if res.get("card_presence") and res["card_presence"]["chosen"]
+                          else {"status": (res.get("card_presence") or {}).get("status", "NO_DATA"), "selector": None}),
         "buy_buttons": {
             s["name"]: [{"label": n.label, "attr": n.label_attr, "rid": n.rid, "bounds": n.bounds_str(),
                          "click_bounds": t.bounds_str() if t else None, "click_rid": t.rid if t else None}
@@ -806,7 +942,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"checkout activity: {ca['got']} -> {'OK' if ca['ok'] else 'MISMATCH' if ca['want'] else 'n/a'}")
     print(f"checkout total:    {ct['status'] + ' — ' + ct['reason'] if ct else 'NO CHECKOUT STEP'}")
     print(f"place order:       {po['status'] + ' — ' + po['reason'] if po else 'NO CHECKOUT STEP'}")
-    print(f"card zone:         {cz['verdict'] + ' → plan ' + cz['plan'] if cz else 'skipped'}")
+    print(f"card zone:         {cz['verdict'] if cz else 'skipped'}")
+    cp = res["card_presence"]
+    print(f"card presence:     {cp['status']} — {cp['reason']}")
     return 0
 
 

@@ -9,9 +9,9 @@ from recon.analyze import analyze, find_checkout_total, parse_xml, readability, 
 PKG = "com.ss.android.ugc.trill"
 
 
-def node(text="", desc="", rid="", b=(0, 0, 10, 10), cls="android.widget.TextView", click=False, kids=""):
+def node(text="", desc="", rid="", b=(0, 0, 10, 10), cls="android.widget.TextView", click=False, kids="", extra=""):
     return (f'<node text="{text}" content-desc="{desc}" resource-id="{rid}" class="{cls}" package="{PKG}" '
-            f'clickable="{str(click).lower()}" bounds="[{b[0]},{b[1]}][{b[2]},{b[3]}]">{kids}</node>')
+            f'clickable="{str(click).lower()}" bounds="[{b[0]},{b[1]}][{b[2]},{b[3]}]" {extra}>{kids}</node>')
 
 
 def dump(*kids):

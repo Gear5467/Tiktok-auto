@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from recon.analyze import (analyze, buy_buttons, card_zone_report, find_checkout_total, find_place_order,
+from recon.analyze import (analyze, buy_buttons, card_zone_report, compare_card_presence, find_checkout_total, find_place_order,
                            load_known, parse_xml, render_md, resolve, selectors_json)
 from tests.test_recon_analyze import PKG, dump, node
 
@@ -174,10 +174,10 @@ CARD_EMPTY = [
 ]
 
 
-def test_card_zone_lists_textless_nodes_and_plans_hybrid():
+def test_card_zone_lists_textless_nodes():
     z = card_zone_report(parse_xml(dump(*CARD_EMPTY)), 2220, 2510, 2800, CHAT_RIDS)
     assert z["labeled"] == 0 and z["with_rid"] == 0 and z["clickable"] == 1
-    assert z["plan"] == "hybrid"
+    assert z["plan"] == "tap_then_verify"
     assert len(z["nodes"]) == 3                               # card, image, partial view — no chat, no outside line
     assert any(not r["inside"] for r in z["nodes"])
     assert len(z["containers"]) == 2                          # root + full-screen frame
@@ -201,12 +201,12 @@ def test_chat_filter_covers_descendants_without_rid():
 
 def test_card_zone_nothing_at_all():
     z = card_zone_report(parse_xml(dump(node(text="chat", b=(0, 100, 10, 110)))), 2220, 2510, 2800, CHAT_RIDS)
-    assert z["nodes"] == [] and z["plan"] == "hybrid"
+    assert z["nodes"] == [] and z["plan"] == "tap_then_verify"
 
 
 def test_card_zone_with_text_is_plan_b():
     z = card_zone_report(parse_xml(dump(node(text="iPad ฿9", click=True, b=(28, 2225, 1232, 2505)))), 2220, 2510, 2800)
-    assert z["plan"] == "B"
+    assert z["plan"] == "B_text"
 
 
 # ------------------------------------------------ end to end with known
@@ -231,7 +231,7 @@ def test_end_to_end_with_known(tmp_path):
     assert sel["checkout_total"]["value"] == 49.0
     assert sel["checkout_activity"] == {"contains": "OrderSubmitActivity", "verified": True}
     assert sel["place_order"]["target"]["rid"] == ID("wu8")
-    assert sel["card_zone"]["plan"] == "hybrid"
+    assert sel["card_zone"]["plan"] == "tap_then_verify"
     assert sel["card_zone"]["y"] == [2220, 2510] and sel["card_zone"]["chat_excluded"] == 3
     assert sel["card_tap_policy"]["on_reject"] == "back_to_live"
     assert "สรุปคำสั่งซื้อ" not in [b["label"] for b in sel["buy_buttons"]["04_order"]]
@@ -245,3 +245,130 @@ def test_wrong_activity_is_flagged(tmp_path):
     res = analyze(cap, [], known=KNOWN)
     assert res["checkout_activity"]["ok"] is False
     assert "✗" in render_md(res, tmp_path / "flow.md")
+
+
+# ------------------------------------------------ card presence: 02_card vs 02b_no_card
+
+Z = (2220, 2510, 2800)
+LIVE_BG = node(cls="android.widget.FrameLayout", b=(0, 0, 1260, 2800))             # full-screen video
+CARD = node(rid=ID("ecy"), cls="android.widget.FrameLayout", click=True, b=(28, 2225, 1232, 2505),
+            kids=node(cls="android.widget.ImageView", b=(46, 2245, 280, 2490)) +
+            node(rid=ID("close_x"), cls="android.widget.ImageView", click=True, b=(1170, 2230, 1226, 2286)))
+
+
+def presence(card_parts, nocard_parts):
+    return compare_card_presence(parse_xml(dump(*card_parts)), parse_xml(dump(*nocard_parts)), *Z, CHAT_RIDS)
+
+
+def test_card_rid_gone_when_no_card():
+    r = presence([LIVE_BG, CARD, CHAT], [LIVE_BG, CHAT])
+    assert r["status"] == "FOUND"
+    c = r["chosen"]
+    assert c["rid"] == ID("ecy") and c["state"] == "gone"          # largest clickable wins over the X button
+    assert c["selector"]["by"] == "resourceId_in_zone" and c["selector"]["zone"] == [2220, 2510]
+    assert r["alternatives"] == []
+
+
+def test_card_rid_present_but_collapsed_counts_as_hidden():
+    collapsed = node(rid=ID("ecy"), cls="android.widget.FrameLayout", click=True, b=(28, 2800, 1232, 2800))
+    r = presence([LIVE_BG, CARD], [LIVE_BG, collapsed])
+    assert r["status"] == "FOUND" and r["chosen"]["state"] == "hidden"
+
+
+def test_card_rid_moved_out_of_zone_counts_as_hidden():
+    moved = node(rid=ID("ecy"), click=True, b=(28, 900, 1232, 1180))
+    assert presence([CARD], [moved])["chosen"]["state"] == "hidden"
+
+
+def test_card_rid_invisible_counts_as_hidden():
+    inv = node(rid=ID("ecy"), click=True, b=(28, 2225, 1232, 2505), extra='visible-to-user="false"')
+    assert presence([CARD], [inv])["chosen"]["state"] == "hidden"
+
+
+def test_card_rid_still_there_is_not_found_with_alternatives():
+    empty_slot = node(rid=ID("ecy"), cls="android.widget.FrameLayout", click=True, b=(28, 2225, 1232, 2505))
+    r = presence([LIVE_BG, CARD], [LIVE_BG, empty_slot])
+    assert r["status"] == "NOT_FOUND" and r["chosen"] is None
+    ecy = next(c for c in r["candidates"] if c["rid"] == ID("ecy"))
+    assert ecy["state"] == "still_visible" and not ecy["usable"]
+    alts = "\n".join(r["alternatives"])
+    assert "จำนวนลูก" in alts                       # 3 children with card vs 0 without
+    assert "วิธี C" in alts                          # image fallback is always offered
+
+
+def test_inner_rid_that_disappears_is_suggested():
+    slot = lambda kids="": node(rid=ID("ecy"), click=True, b=(28, 2225, 1232, 2505), kids=kids)  # noqa: E731
+    with_card = slot(node(rid=ID("card_img"), cls="android.widget.ImageView", b=(46, 2245, 280, 2490)))
+    r = presence([with_card], [slot()])
+    assert r["status"] == "NOT_FOUND"
+    assert ID("card_img") in r["only_with_card_rids"]
+    assert any("card_img" in a for a in r["alternatives"])
+
+
+def test_chat_in_zone_never_becomes_card_detector():
+    # only chat is clickable in the zone with a card: must not be picked
+    r = presence([LIVE_BG, CHAT], [LIVE_BG])
+    assert r["status"] == "NOT_FOUND"
+    assert all(c["rid"] not in CHAT_RIDS for c in r["candidates"])
+
+
+def test_card_rid_not_unique_is_not_usable():
+    dup = node(rid=ID("ecy"), click=True, b=(28, 2230, 1232, 2500))     # second card-sized node, same rid
+    r = presence([CARD, dup], [])
+    assert r["status"] == "NOT_FOUND"
+
+
+def test_small_same_rid_node_does_not_break_uniqueness():
+    # min_area in the selector filters it out for the bot too, so the card stays unique
+    small = node(rid=ID("ecy"), click=True, b=(28, 2300, 600, 2500))
+    r = presence([CARD, small], [])
+    assert r["status"] == "FOUND"
+    assert len(resolve(r["chosen"]["selector"], parse_xml(dump(CARD, small)))) == 1
+
+
+def test_resolve_resourceId_in_zone_matches_bot_semantics():
+    sel = {"by": "resourceId_in_zone", "value": ID("ecy"), "zone": [2220, 2510], "min_area": 1, "exclude_rids": CHAT_RIDS}
+    assert len(resolve(sel, parse_xml(dump(LIVE_BG, CARD)))) == 1
+    assert resolve(sel, parse_xml(dump(LIVE_BG))) == []
+
+
+def test_end_to_end_card_presence(tmp_path):
+    cap = tmp_path / "run"
+    cap.mkdir()
+    meta = json.dumps({"package": PKG, "activity": ".LiveActivity", "display": {"width": 1260, "height": 2800}})
+    (cap / "02_card.xml").write_text(dump(LIVE_BG, CARD, CHAT), encoding="utf-8")
+    (cap / "02_card.json").write_text(meta, encoding="utf-8")
+    (cap / "02b_no_card.xml").write_text(dump(LIVE_BG, CHAT), encoding="utf-8")
+    (cap / "02b_no_card.json").write_text(meta, encoding="utf-8")
+    res = analyze(cap, [], known=KNOWN)
+    md = render_md(res, tmp_path / "flow.md")
+    assert "ตรวจว่าการ์ดโผล่" in md and "หายจาก dump" in md
+    sel = selectors_json(res)
+    assert sel["card_presence"]["status"] == "FOUND"
+    assert sel["card_presence"]["selector"]["value"] == ID("ecy")
+    assert sel["card_presence"]["tap_bounds"] == "[28,2225][1232,2505]"
+
+
+def test_missing_no_card_step_is_no_data(tmp_path):
+    cap = tmp_path / "run"
+    cap.mkdir()
+    (cap / "02_card.xml").write_text(dump(LIVE_BG, CARD), encoding="utf-8")
+    res = analyze(cap, [], known=KNOWN)
+    assert res["card_presence"]["status"] == "NO_DATA" and "02b_no_card" in res["card_presence"]["reason"]
+    assert selectors_json(res)["card_presence"]["selector"] is None
+
+
+def test_close_button_is_never_the_card_detector():
+    # X disappears together with the card, but tapping it would CLOSE the card
+    r = presence([LIVE_BG, CARD], [LIVE_BG, node(rid=ID("ecy"), click=True, b=(28, 2225, 1232, 2505))])
+    assert r["status"] == "NOT_FOUND"
+    x = next(c for c in r["candidates"] if c["rid"] == ID("close_x"))
+    assert x["state"] == "gone" and x["too_small"] and not x["usable"]
+    assert any("close_x" in a and "ห้ามกด" in a for a in r["alternatives"])
+
+
+def test_detector_min_area_rejects_small_node_with_same_rid():
+    r = presence([LIVE_BG, CARD], [LIVE_BG])
+    sel = r["chosen"]["selector"]
+    tiny = node(rid=ID("ecy"), click=True, b=(28, 2225, 128, 2325))
+    assert resolve(sel, parse_xml(dump(tiny))) == []

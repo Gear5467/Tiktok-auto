@@ -54,7 +54,8 @@ scrcpy --max-fps 60  # ต้องเห็นจอมือถือบน Ma
 ## Phase 0: Recon (read-only)
 ```bash
 source .venv/bin/activate
-python -m recon.capture            # กด Enter ทีละขั้น: 01_live, 02_card, 03_detail, 04_checkout
+python -m recon.capture            # กด Enter ทีละขั้น: 01_live, 02_card, 02b_no_card, 03_detail, 04_checkout
+python -m recon.capture --steps 02b_no_card --out recon/captures/<run เดิม>   # เพิ่มขั้นเดียวในโฟลเดอร์เดิม
 python -m recon.analyze recon/captures/<โฟลเดอร์ที่ได้> --keyword "ชื่อสินค้าที่ร้าน pin"
 ```
 - เดิน flow **ด้วยมือ** สคริปต์แค่เก็บ screenshot + XML + activity ไม่กดอะไรบนมือถือ

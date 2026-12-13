@@ -40,11 +40,13 @@
       "com.ss.android.ugc.trill:id/text",
       "com.ss.android.ugc.trill:id/fbx",
       "com.ss.android.ugc.trill:id/pwo"
-    ]
+    ],
+    "no_card_step": "02b_no_card"
   },
   "card_tap_policy": {
     "_comment": "User decision 2026-12-13: the card has no text in the UI tree, so tapping the card (opens the detail page only, buys nothing) is allowed WITHOUT a keyword check. Before tapping ซื้อเลย the detail page must pass check_detail() (keyword + max_price); checkout must pass check_order(). On failure press back to the live and keep watching.",
     "tap_card_without_keyword": true,
-    "on_reject": "back_to_live"
+    "on_reject": "back_to_live",
+    "card_detector": "method B: a clickable resource-id node inside the card zone that is absent when no card is pinned (validated by analyze: 02_card vs 02b_no_card). No hybrid / method C for the card."
   }
 }

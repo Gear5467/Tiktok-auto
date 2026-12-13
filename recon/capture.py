@@ -5,7 +5,8 @@ You walk the TikTok flow by hand; the script only records what is on screen.
 Stop at the checkout screen — never tap the place-order button during recon.
 
 Usage (on the Mac with the vivo connected):
-    python -m recon.capture                       # steps 01_live .. 04_checkout
+    python -m recon.capture                       # steps 01_live, 02_card, 02b_no_card, 03_detail, 04_checkout
+    python -m recon.capture --steps 02b_no_card --out recon/captures/<existing run>   # add one step
     python -m recon.capture --serial <adb serial> --out recon/captures/run1
     python -m recon.capture --steps 01_live 02_card 02b_card_open 03_detail 04_checkout
 
@@ -22,11 +23,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_STEPS = ["01_live", "02_card", "03_detail", "04_checkout"]
+DEFAULT_STEPS = ["01_live", "02_card", "02b_no_card", "03_detail", "04_checkout"]
 
 HINTS = {
     "01_live": "เปิดไลฟ์ร้าน รอจน product card / ตะกร้าสินค้าแสดงบนจอ",
     "02_card": "ให้ product card ที่ร้าน pin เด้งขึ้นมา (ยังไม่ต้องกด) หรือเปิดรายการสินค้าในไลฟ์",
+    "02b_no_card": "ไลฟ์ที่ไม่มีการ์ด pin (หรือกด X ปิดการ์ดด้วยมือ) — ให้จออยู่ไลฟ์เดิม แชทยังวิ่งได้ "
+                   "| เก็บเสร็จแล้วรอ/เปิดการ์ดกลับมาก่อนไปขั้นถัดไป",
     "03_detail": "กด card ด้วยมือ ไปหน้ารายละเอียดสินค้า (เห็นปุ่มซื้อ)",
     "04_checkout": "กดปุ่มซื้อด้วยมือ ไปหน้า checkout แล้วหยุด — ห้ามกดปุ่มสั่งซื้อ",
 }
