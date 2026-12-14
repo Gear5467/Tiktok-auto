@@ -69,7 +69,12 @@
 - uiautomator2 3.11.1: `UiObject.info_list` เป็น **method** (`q.info_list()`) ไม่ใช่ property (มี test ตรวจกับ lib จริง)
   error อื่นที่ไม่ใช่ UiObjectNotFoundError ห้ามกลืนเป็น "ไม่เจอ" — ให้ raise แล้วบอทหยุด
 - `selfcheck.py` ต้อง read-only: เรียกได้แค่ find/activity/screen_size/screenshot ผ่าน `ReadOnlyDevice`
-  click/tap/back = SKIP (มี test ตรวจ)
+  click/tap/back = SKIP (มี test ตรวจ) — `--bench` เทียบวิธี lookup/screenshot (อ่านอย่างเดียว, คืนค่า Configurator เดิมเมื่อจบ)
+- ความเร็ว u2: server รอ UI idle ก่อนทุก query (ไลฟ์ไม่เคย idle) และรอ waitForSelectorTimeout ต่อ instance ใน info_list
+  → `U2Device` ตั้ง Configurator `waitForIdleTimeout=0, waitForSelectorTimeout=0` (FAST_CONFIG) ตอนเริ่ม
+- info_list อาจมี `null` (node หายระหว่าง count กับ fetch เช่นแชทเลื่อน) → ข้าม ห้ามพัง
+- เฝ้าการ์ด = `.info` ตัวแรก (`"first": True`, 1 RPC) ; TextView หาเฉพาะลูกของ container (`"within"` = `.child()`)
+  ไม่ใช่ทั้งจอ — ผู้เรียกยังกรองด้วย bounds เสมอ (ถ้า server ไม่รองรับ child chain จะ fallback ทั้งจอได้อย่างปลอดภัย)
 
 ### Task 4 (AutoJs6) — ต้อง port `shared/` เป็น JS
 - port `shared/safety.py` (`checkDetail`, `checkOrder`, `checkTapPoint`, `keywordMatch`) และ `shared/price.py` (`parsePrice`, `parsePrices`,

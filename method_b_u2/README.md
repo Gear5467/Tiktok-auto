@@ -12,6 +12,7 @@
 ```bash
 python -m method_b_u2.selfcheck                  # เปิดไลฟ์ไว้ก่อน
 python -m method_b_u2.selfcheck --kill-test 15   # + ทดสอบ volume down
+python -m method_b_u2.selfcheck --bench          # เทียบเวลา lookup (fast vs default) + screenshot
 ```
 เรียก find/activity/screen_size/screenshot จับเวลา ms แล้วพิมพ์ PASS/FAIL — click/tap/back ถูก SKIP (ไม่แตะจอ)
 screenshot เก็บใน `logs/` (gitignored) ใช้ `--no-screenshot` ถ้าไม่ต้องการ

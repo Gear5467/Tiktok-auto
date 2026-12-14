@@ -54,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     d.info  # warm-up: first RPC is slow
     print(f"warm-up {round((time.perf_counter() - t0) * 1000)} ms, screen {dev.screen_size()}, "
           f"activity {dev.activity()}")
+    print(f"uiautomator config: {dev.config_after or dev.config_error}")
 
     kill = threading.Event()
     log = EventLogger("method_b")
@@ -62,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, lambda *_: kill.set())
     kb_ok, ph_ok = kb.start(), ph.start()
     log.log("info", what="kill_switch", keyboard=kb_ok, phone_volume=ph_ok)
+    log.log("info", what="u2_config", before=dev.config_before, after=dev.config_after, error=dev.config_error)
     if not kb_ok and not ph_ok:
         print("no kill switch available (no terminal and no adb) — refusing to run", file=sys.stderr)
         log.close()

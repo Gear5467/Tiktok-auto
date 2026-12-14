@@ -98,7 +98,9 @@ class Sniper:
         return self._activity() == self.sel.live_activity
 
     def _card_present(self) -> bool:
-        return bool(self._find(self.sel.card.detector))
+        # hot loop: one objInfo RPC (first match) instead of info_list over all instances.
+        # recon verified j8y is unique; if the first match were outside the zone we read "no card" (no tap).
+        return bool(self._find({**self.sel.card.detector, "first": True}))
 
     # ------------------------------------------------------------ navigation
     def back_to_live(self, why: str) -> str:
@@ -208,7 +210,8 @@ class Sniper:
             return False, None, []
         l, t, r, b = conts[0].bounds
         ex = set(sel.get("exclude_rids", []))
-        inside = [e for e in self._find({"by": "className", "value": sel["class"]})
+        # descendants of the container only (chat is outside it); still filtered by centre like recon
+        inside = [e for e in self._find({"by": "className", "value": sel["class"], "within": sel["container"]})
                   if e.text and e.rid not in ex and l <= e.center[0] < r and t <= e.center[1] < b]
         if not inside:
             return False, None, []
@@ -219,7 +222,14 @@ class Sniper:
         v = self.sel.variant
         assert v is not None
         self.log.log("info", what="variant_sheet")
-        texts = self._find(TEXT_NODES)   # one call: chip labels usually live in child TextViews
+        def texts_for(gsel: dict[str, Any]) -> list[Elem]:
+            # chip labels live in child TextViews: list only the descendants of this group's options
+            # (whole screen incl. chat took 2.4 s on the vivo)
+            if gsel["by"] in ("resourceId", "resourceId_in_zone"):
+                return self._find({**TEXT_NODES, "within": gsel["value"]})
+            return self._find(TEXT_NODES)
+
+        texts: list[Elem] = []
 
         def label(e: Elem) -> str:
             inside = [t.text for t in texts if t.text and e.bounds[0] <= t.center[0] < e.bounds[2]
@@ -230,6 +240,7 @@ class Sniper:
             opts = sorted(self._find(gsel), key=lambda e: (e.bounds[1], e.bounds[0]))
             if not opts:
                 return f"variant_group_{i}_missing"
+            texts = texts_for(gsel)
             if any(e.selected for e in opts):
                 self.log.log("info", what="variant_keep_selected", group=i)
                 continue

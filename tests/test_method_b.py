@@ -110,6 +110,7 @@ class FakePhone:
         self.stack = ["live"]
         self.polls = 0
         self.taps, self.clicks, self.backs = [], [], 0
+        self.within_queries: list[str] = []
 
     def __getattr__(self, name):
         raise AssertionError(f"bot called device.{name}() — not allowed")
@@ -134,9 +135,18 @@ class FakePhone:
     def find(self, sel):
         if sel.get("value") == ID("j8y"):
             self.polls += 1
-        ns = resolve(sel, self.nodes())
+        nodes = self.nodes()
+        if sel.get("within"):           # descendants of the given rid (approximated by bounds)
+            boxes = [n.bounds for n in nodes if n.rid == sel["within"]]
+            nodes = [n for n in nodes if n.rid != sel["within"] and any(
+                b[0] <= n.bounds[0] and n.bounds[2] <= b[2] and b[1] <= n.bounds[1] and n.bounds[3] <= b[3]
+                for b in boxes)]
+            self.within_queries.append(sel["within"])
+        ns = resolve({k: v for k, v in sel.items() if k not in ("within", "first")}, nodes)
         es = [Elem(text=n.text, bounds=n.bounds, rid=n.rid, enabled=n.enabled, selected=n.selected,
                    clickable=n.clickable) for n in ns]
+        if sel.get("first"):
+            es = es[:1]
         return filter_elems(sel, es)
 
     def tap(self, x, y):
@@ -369,21 +379,72 @@ def test_flow_never_uses_dump_hierarchy():
         assert "dump_hierarchy" not in f.read_text(encoding="utf-8").split('"""', 2)[-1], f
 
 
-class MockU2:
-    """Minimal stand-in for uiautomator2.Device to test the adapter's translation."""
+class UiObjectNotFoundError(Exception):
+    """Same class name as uiautomator2.exceptions.UiObjectNotFoundError (matched by name)."""
 
-    def __init__(self, infos):
+
+class MockRpc:
+    def __init__(self, supported=True):
+        self.cfg = {"actionAcknowledgmentTimeout": 500, "keyInjectionDelay": 0, "scrollAcknowledgmentTimeout": 200,
+                    "waitForIdleTimeout": 10000, "waitForSelectorTimeout": 10000}
+        self.supported, self.sets = supported, []
+
+    def getConfigurator(self):
+        if not self.supported:
+            raise RuntimeError("method not found")
+        return dict(self.cfg)
+
+    def setConfigurator(self, c):
+        self.sets.append(dict(c))
+        self.cfg = dict(c)
+        return c
+
+
+class MockU2:
+    """Stand-in for uiautomator2 3.11.1 Device: d(**kw) -> UiObject with info_list() (method),
+    info / exists / count (properties), child(**kw); d.jsonrpc get/setConfigurator."""
+
+    def __init__(self, infos, rpc=None, child_error=None):
         self.infos, self.queries, self.clicks, self.pressed, self.shots = infos, [], [], [], []
         self.settings = {}
+        self.jsonrpc = rpc or MockRpc()
+        self.child_error = child_error
+        self.calls: list[str] = []
 
-    def __call__(self, **kw):
-        self.queries.append(kw)
+    def _q(self, key, label):
         mock = self
 
         class Q:
             def info_list(self):          # a METHOD in uiautomator2 3.11.1 (not a property)
-                return mock.infos.get(tuple(kw.items())[0], [])
+                mock.calls.append(f"info_list:{label}")
+                if label.startswith("child") and mock.child_error:
+                    raise mock.child_error
+                return mock.infos.get(key, [])
+
+            @property
+            def info(self):
+                mock.calls.append(f"info:{label}")
+                found = [i for i in mock.infos.get(key, []) if i is not None]
+                if not found:
+                    raise UiObjectNotFoundError({"code": -32002})
+                return found[0]
+
+            @property
+            def count(self):
+                return len(mock.infos.get(key, []))
+
+            @property
+            def exists(self):
+                return bool(mock.infos.get(key))
+
+            def child(self, **ckw):
+                return mock._q(("child", key, tuple(ckw.items())[0]), "child")
         return Q()
+
+    def __call__(self, **kw):
+        self.queries.append(kw)
+        key = tuple(kw.items())[0]
+        return self._q(key, key[0])
 
     def click(self, x, y):
         self.clicks.append((x, y))
@@ -397,10 +458,14 @@ class MockU2:
     def window_size(self):
         return (1260, 2800)
 
-    def screenshot(self, path):
-        import pathlib
-        pathlib.Path(path).write_bytes(b"png")
-        self.shots.append(path)
+    def screenshot(self, filename=None, quality=80, **kw):
+        if filename:
+            import pathlib
+            pathlib.Path(filename).write_bytes(b"png")
+            self.shots.append(filename)
+            return None
+        from PIL import Image
+        return Image.new("RGB", (1260, 2800))
 
 
 def _info(rid, b, text="", **kw):
@@ -545,3 +610,105 @@ def test_selfcheck_source_has_no_input_calls():
     for pat in (r"\.click\(", r"\.tap\(", r"\.back\(", r"\.press\(", r"swipe", r"input ", r"\.shell\(",
                 r"send_keys", r"long_click", r"dump_hierarchy"):
         assert not re.search(pat, code), pat
+
+
+# ---------------------------------------------------------------- vivo run 2: None entries, ga3 absent, speed
+
+def test_info_list_null_entries_are_skipped():
+    """A chat node that scrolls away between the server's count and fetch comes back as null:
+    'NoneType' object has no attribute 'get' on the vivo."""
+    from method_b_u2.device import U2Device
+    tv = ("className", "android.widget.TextView")
+    m = MockU2({tv: [_info("", (0, 100, 500, 150), "a"), None, _info("", (0, 200, 500, 250), "b"), None]})
+    assert [e.text for e in U2Device(m).find({"by": "className", "value": tv[1]})] == ["a", "b"]
+
+
+def test_detail_title_without_ga3_is_empty_not_crash():
+    from method_b_u2.device import U2Device
+    ga3 = ID("ga3")
+    m = MockU2({})                                 # live screen: no ga3, no TextView inside it
+    dev = U2Device(m)
+    assert dev.find({"by": "resourceId", "value": ga3}) == []
+    assert dev.find({"by": "className", "value": "android.widget.TextView", "within": ga3}) == []
+
+
+def test_detail_never_loads_goes_back(tmp_path, sel):
+    # tap opens a screen without ga3 (e.g. a different sheet) -> detail_timeout + back, no crash
+    phone = FakePhone(on_tap=lambda p: setattr(p, "title", None))
+    phone_nodes = phone.nodes
+    phone.nodes = lambda: [n for n in phone_nodes() if n.rid != ID("ga3")] if phone.stack[-1] == "detail" else phone_nodes()
+    _, evs, names = run(tmp_path, sel, phone, max_attempts=1)
+    ab = next(e for e in evs if e["event"] == "aborted")["detail"]
+    assert ab["reason"] == "detail_timeout" and "back" in names and "tap_buy" not in names
+
+
+def test_fast_config_sets_idle_and_selector_wait_to_zero():
+    from method_b_u2.device import U2Device
+    m = MockU2({})
+    dev = U2Device(m)
+    assert m.jsonrpc.cfg["waitForIdleTimeout"] == 0 and m.jsonrpc.cfg["waitForSelectorTimeout"] == 0
+    assert m.jsonrpc.cfg["actionAcknowledgmentTimeout"] == 500              # other keys preserved
+    assert dev.config_before["waitForIdleTimeout"] == 10000 and dev.config_error == ""
+    m2 = MockU2({}, rpc=MockRpc(supported=False))
+    assert U2Device(m2).config_error.startswith("RuntimeError")             # old server: report, keep going
+    m3 = MockU2({})
+    U2Device(m3, fast=False)
+    assert m3.jsonrpc.sets == []
+
+
+def test_card_watch_uses_single_objinfo():
+    from method_b_u2.device import U2Device
+    j8y = ID("j8y")
+    m = MockU2({("resourceId", j8y): [_info(j8y, (0, 2224, 1224, 2506))]})
+    dev = U2Device(m)
+    zone = {"by": "resourceId_in_zone", "value": j8y, "zone": [2220, 2500], "min_area": 1, "toolbar_y_min": 2506}
+    assert len(dev.find({**zone, "first": True})) == 1 and m.calls == [f"info:resourceId"]
+    assert dev.find({**zone, "value": ID("nope"), "first": True}) == []     # not found -> no card
+    m2 = MockU2({("resourceId", j8y): [_info(j8y, (0, 2510, 1224, 2600))]})  # only the toolbar copy
+    assert U2Device(m2).find({**zone, "first": True}) == []
+
+
+def test_bot_card_loop_uses_first(tmp_path, sel):
+    phone = FakePhone()
+    seen = []
+    orig = phone.find
+    phone.find = lambda s: (seen.append(dict(s)), orig(s))[1]
+    run(tmp_path, sel, phone)
+    card = [s for s in seen if s.get("value") == ID("j8y")]
+    assert card and all(s.get("first") is True for s in card)
+
+
+def test_within_queries_descendants_and_falls_back():
+    from method_b_u2.device import U2Device
+    ga3, tv = ID("ga3"), "android.widget.TextView"
+    key = ("child", ("resourceId", ga3), ("className", tv))
+    m = MockU2({key: [_info("", (48, 2312, 1125, 2377), "【Karlyn】 iPad…")],
+                ("className", tv): [_info("", (48, 2312, 1125, 2377), "【Karlyn】 iPad…"), _info(ID("text"), (0, 1500, 900, 1550), "chat")]})
+    dev = U2Device(m)
+    assert [e.text for e in dev.find({"by": "className", "value": tv, "within": ga3})] == ["【Karlyn】 iPad…"]
+    m2 = MockU2(m.infos, child_error=RuntimeError("child chain not supported"))
+    dev2 = U2Device(m2)
+    got = dev2.find({"by": "className", "value": tv, "within": ga3})
+    assert dev2.within_ok is False and len(got) == 2    # whole screen; callers filter by bounds
+
+
+def test_variant_labels_only_from_option_descendants(tmp_path, sel):
+    phone = FakePhone(chips=(("Blue หมด", True), ("Silver", True)))
+    result, evs, _ = run(tmp_path, sel, phone)
+    assert ID("chip") in phone.within_queries
+    opt = next(e for e in evs if e["detail"].get("what") == "variant_option")["detail"]
+    assert opt["text"] == "Silver"
+
+
+def test_selfcheck_bench_is_read_only_and_restores_config(selectors):
+    from method_b_u2.selfcheck import run_bench
+    j8y = ID("j8y")
+    m = MockU2({("resourceId", j8y): [_info(j8y, (0, 2224, 1224, 2506))],
+                ("className", "android.widget.TextView"): [_info("", (0, 0, 9, 9), "x"), None]})
+    rows, notes = run_bench(m, selectors, repeat=3, budget_s=5, adb=False)
+    assert m.clicks == [] and m.pressed == []
+    assert not [r for r in rows if r.error], [r.line() for r in rows if r.error]
+    assert {r.config for r in rows} >= {"fast", "default"}
+    assert m.jsonrpc.cfg["waitForIdleTimeout"] == 10000                    # restored
+    assert any("null" in r.result for r in rows if r.name.startswith("TextView ทั้งจอ"))
+    assert any("ใช้ u2 ต่อได้" in n for n in notes)
